@@ -59,4 +59,46 @@ printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_h
 | `brief_gap` | `design` 或 `diagnose` | brief、计划、候选、验证记录 |
 | `blocked` | `halt` | 无 |
 
-回退时先存档旧证据，再按返回的 `invalidate` 从当前快照清除产物，重进目标阶段。CLI 以 JSON 回执写入标准输出，校验失败时在标准错误输出 JSON 并返回退出码 1。快照读写、存档和重试由调用方管理。
+回退时先存档旧证据，再按返回的 `invalidate` 从当前快照清除产物，重进目标阶段。CLI 以 JSON 回执写入标准输出，校验失败时在标准错误输出 JSON 并返回退出码 1。快照读写、存档和重试默认由调用方管理。
+
+## 可选快照留证与未提交候选校验
+
+以下命令与字段均可选；不传入时，原有标准输入/输出契约保持不变。
+
+### 阶段快照与回执自动留档（`--record-dir`）
+
+在 `enter` 或 `finish` 中附加 `--record-dir DIR` 时，CLI 保持标准输出与标准错误不变，并向 `DIR`（建议放在被 Git 忽略的 `.workflow-skills/` 下）自动写入：
+
+- 按序号递增的独立记录文件（如 `001-diagnose-enter.json`、`002-diagnose-finish.json`），内含 `seq`、UTC 时间戳 `recorded_at`、`command`、`playbook`、`step`、`ok`、`exit_code`、输入请求（或解析失败时的 `raw_request`）及完整回执 `receipt`。
+- 追加写入的索引 `index.jsonl`，每条记录摘要当前阶段结果、`verdict`、`next`、`invalidate` 或 `error`。
+
+因采用顺序编号，回退重进同一阶段不会覆盖早期轮次的输入与回执。
+
+### 未提交候选指纹与磁盘核对
+
+未提交工作树可用 `candidate-manifest` 为本次变更涉及的文件生成确定性指纹，直接填入 `artifacts.candidate`：
+
+```sh
+./scripts/workflow_stage.rb candidate-manifest scripts/fetch-skills.sh README.md
+```
+
+输出形如 `{"ok":true,"revision":"sha256:...","file_sha256":{"README.md":"...","scripts/fetch-skills.sh":"..."}}`（可加 `--base-dir DIR` 指定基准目录，默认项目根目录）。其中 `revision` 是按路径排序后的 `sha256  path\n` 清单的 SHA-256。
+
+若 `candidate` 附带 `file_sha256`，CLI 会校验其相对路径与哈希格式。在涉及 `candidate` 的步骤（`finish implement`、`finish fix`、`enter verify`、`finish verify`）附加 `--verify-candidate`（可配合 `--base-dir DIR`）时，CLI 会核对磁盘文件当前内容与 `file_sha256` 一致，并在 `revision` 以 `sha256:` 开头时核对清单摘要一致。仅提供字符串 `candidate.revision` 的旧调用方式继续有效。
+
+### 评审与验收记录的执行者与候选指纹
+
+`verification_record` 在保留四个必填字段的前提下，可选记录：
+
+- `executor`：执行主验收的代理或操作者标识。
+- `candidate_file_sha256`：验收时锁定的候选文件指纹，若与 `candidate.file_sha256` 同时存在须一致。
+- `reviews`：评审执行回执数组，每项包含 `executor` 与 `candidate_revision`（可选 `track`、`mode`、`methods`、`record`、`candidate_file_sha256`）。CLI 会校验每项评审的 `candidate_revision`（及可选 `candidate_file_sha256`）与当前待验候选一致，防止误用旧轮次评审结论。
+
+### 未提交工作树的独立评审交接打包
+
+当工作树包含未提交改动（尤其是混有用户原有未提交变更时），上游按提交区间打包的评审模板不适用。建议按以下清单向独立评审交接，以便隔离本次改动并保留用户原有未提交内容：
+
+1. **基线快照**：改动前记录 `git rev-parse HEAD`、`git status --short` 及涉及文件的基线副本或 SHA-256。
+2. **本次专属差异**：保存本次任务改动前后的文件副本与任务专属 diff（与用户原有未提交改动隔离）。
+3. **候选清单指纹**：用 `candidate-manifest` 生成当前候选的 `revision` 与 `file_sha256`，写入 `candidate` 与交接包。
+4. **评审回执核对**：独立评审先核对目标文件哈希与候选 `file_sha256` 一致，再基于 diff 与源码检索做只读审查和最小可复现检查，并将 `executor`、`mode`、`candidate_revision`（及可选 `candidate_file_sha256`）写入 `verification_record.reviews`。

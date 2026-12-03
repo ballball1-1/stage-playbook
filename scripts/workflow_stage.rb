@@ -1,11 +1,18 @@
 #!/usr/bin/env ruby
 
+require "digest"
+require "fileutils"
 require "json"
+require "pathname"
+require "time"
 require "yaml"
 
 CONFIG_PATH = File.expand_path("../workflow-stage-config.yaml", __dir__)
 CONFIG_DIR = File.dirname(CONFIG_PATH)
 TERMINALS = %w[done halt].freeze
+USAGE = "usage: workflow_stage.rb validate | validate-skills | candidate-manifest [--base-dir DIR] FILE... | " \
+        "enter PLAYBOOK STEP [--record-dir DIR] [--verify-candidate] [--base-dir DIR] | " \
+        "finish PLAYBOOK STEP [--record-dir DIR] [--verify-candidate] [--base-dir DIR]"
 
 def check(condition, message)
   raise ArgumentError, message unless condition
@@ -115,7 +122,196 @@ def resolve_calls(tracks, bindings)
   end
 end
 
-def execute(config, command, name, step, request)
+def parse_args(argv)
+  positional = []
+  options = {}
+  index = 0
+  stop_options = false
+  while index < argv.length
+    arg = argv[index]
+    if stop_options || !arg.start_with?("-")
+      positional << arg
+    elsif arg == "--"
+      stop_options = true
+    elsif arg == "--verify-candidate"
+      options[:verify_candidate] = true
+    elsif arg == "--record-dir" || arg == "--base-dir"
+      value = argv[index + 1]
+      check(value && !value.strip.empty?, "#{arg} requires a directory path")
+      options[arg == "--record-dir" ? :record_dir : :base_dir] = value
+      index += 1
+    elsif arg.start_with?("--record-dir=", "--base-dir=")
+      flag, value = arg.split("=", 2)
+      check(value && !value.strip.empty?, "#{flag} requires a directory path")
+      options[flag == "--record-dir" ? :record_dir : :base_dir] = value
+    else
+      raise ArgumentError, "unknown option: #{arg}"
+    end
+    index += 1
+  end
+  [positional, options]
+end
+
+def canonical_manifest_revision(file_sha256)
+  payload = file_sha256.keys.sort.map { |path| "#{file_sha256.fetch(path)}  #{path}\n" }.join
+  "sha256:#{Digest::SHA256.hexdigest(payload)}"
+end
+
+def validate_file_sha256_map(map, label)
+  check(map.is_a?(Hash) && !map.empty?, "#{label} must be a nonempty object")
+  map.each do |rel_path, digest|
+    check(rel_path.is_a?(String) && !rel_path.strip.empty?, "#{label}: invalid file path")
+    check(!Pathname.new(rel_path).absolute? && !rel_path.include?("\\") && !rel_path.split("/").include?(".."),
+          "#{label}: path must be relative inside project: #{rel_path}")
+    check(digest.is_a?(String) && digest.match?(/\A[0-9a-f]{64}\z/),
+          "#{label}: invalid sha256 digest for #{rel_path}")
+  end
+end
+
+def build_candidate_manifest(paths, base_dir)
+  check(!paths.empty?, "candidate-manifest requires at least one file path")
+  check(File.directory?(base_dir), "base_dir is not a directory: #{base_dir}")
+  base_real = File.realpath(base_dir)
+  base_pathname = Pathname.new(base_real)
+  entries = {}
+  paths.each do |input_path|
+    check(input_path.is_a?(String) && !input_path.strip.empty?, "invalid candidate file path")
+    full = File.expand_path(input_path, base_real)
+    check(File.file?(full) && File.readable?(full), "unreadable candidate file: #{input_path}")
+    real = File.realpath(full)
+    rel = Pathname.new(real).relative_path_from(base_pathname).to_s
+    check(!rel.empty? && rel != "." && rel != ".." && !rel.start_with?("../"),
+          "candidate file escapes base_dir: #{input_path}")
+    check(!entries.key?(rel), "duplicate candidate file: #{rel}")
+    entries[rel] = Digest::SHA256.file(real).hexdigest
+  end
+  sorted = entries.keys.sort.to_h { |path| [path, entries.fetch(path)] }
+  { revision: canonical_manifest_revision(sorted), file_sha256: sorted }
+end
+
+def verify_candidate_artifact(candidate, options)
+  if candidate.key?("file_sha256")
+    validate_file_sha256_map(candidate["file_sha256"], "candidate.file_sha256")
+  end
+  return unless options[:verify_candidate]
+
+  check(candidate.key?("file_sha256"), "candidate: missing file_sha256 for verification")
+  base_dir = options[:base_dir] || CONFIG_DIR
+  check(File.directory?(base_dir), "base_dir is not a directory: #{base_dir}")
+  base_real = File.realpath(base_dir)
+  base_pathname = Pathname.new(base_real)
+  file_sha256 = candidate.fetch("file_sha256")
+  file_sha256.each do |rel_path, expected_digest|
+    full = File.expand_path(rel_path, base_real)
+    check(File.file?(full) && File.readable?(full), "candidate: missing or unreadable file: #{rel_path}")
+    real = File.realpath(full)
+    rel = Pathname.new(real).relative_path_from(base_pathname).to_s
+    check(rel != ".." && !rel.start_with?("../"), "candidate: file escapes base_dir: #{rel_path}")
+    actual_digest = Digest::SHA256.file(real).hexdigest
+    check(actual_digest == expected_digest, "candidate: file_sha256 mismatch for #{rel_path}")
+  end
+  revision = candidate.fetch("revision")
+  if revision.is_a?(String) && revision.start_with?("sha256:")
+    expected_rev = canonical_manifest_revision(file_sha256)
+    check(revision == expected_rev, "candidate: revision does not match file_sha256 manifest")
+  end
+end
+
+def validate_verification_record(record, candidate)
+  check(record.fetch("candidate_revision") == candidate.fetch("revision"),
+        "verification_record: stale candidate revision")
+  if record.key?("executor") && !record["executor"].nil?
+    check(record["executor"].is_a?(String) && !record["executor"].strip.empty?,
+          "verification_record: executor must be a nonempty string")
+  end
+  if record.key?("candidate_file_sha256") && !record["candidate_file_sha256"].nil?
+    validate_file_sha256_map(record["candidate_file_sha256"], "verification_record.candidate_file_sha256")
+    if candidate.key?("file_sha256")
+      check(record["candidate_file_sha256"] == candidate["file_sha256"],
+            "verification_record: candidate_file_sha256 mismatch")
+    end
+  end
+  return unless record.key?("reviews") && !record["reviews"].nil?
+
+  reviews = record["reviews"]
+  check(reviews.is_a?(Array) && reviews.all? { |item| item.is_a?(Hash) },
+        "verification_record: reviews must be an array of objects")
+  reviews.each do |review|
+    executor = review["executor"]
+    check(executor.is_a?(String) && !executor.strip.empty?, "verification_record.reviews: missing executor")
+    rev = review["candidate_revision"]
+    check(rev.is_a?(String) && !rev.strip.empty?, "verification_record.reviews: missing candidate_revision")
+    check(rev == candidate.fetch("revision"), "verification_record: stale review candidate revision")
+    if review.key?("candidate_file_sha256") && !review["candidate_file_sha256"].nil?
+      validate_file_sha256_map(review["candidate_file_sha256"], "verification_record.reviews.candidate_file_sha256")
+      if candidate.key?("file_sha256")
+        check(review["candidate_file_sha256"] == candidate["file_sha256"],
+              "verification_record: review candidate_file_sha256 mismatch")
+      end
+    end
+    if review.key?("track") && !review["track"].nil?
+      check(review["track"].is_a?(String) && !review["track"].strip.empty?,
+            "verification_record.reviews: invalid track")
+    end
+    if review.key?("mode") && !review["mode"].nil?
+      check(review["mode"].is_a?(String) && !review["mode"].strip.empty?,
+            "verification_record.reviews: invalid mode")
+    end
+    if review.key?("methods") && !review["methods"].nil?
+      methods = review["methods"]
+      check(methods.is_a?(Array) && methods.all? { |m| m.is_a?(String) && !m.strip.empty? },
+            "verification_record.reviews: methods must be an array of nonempty strings")
+    end
+  end
+end
+
+def record_stage_event(record_dir, command, name, step, request_parsed, request_value, raw_input, payload)
+  FileUtils.mkdir_p(record_dir)
+  existing_seqs = Dir.children(record_dir).map do |entry|
+    match = entry.match(/\A(\d+)-.*\.json\z/)
+    match ? match[1].to_i : 0
+  end
+  seq = (existing_seqs.max || 0) + 1
+  step_slug = step.to_s.gsub(/[^a-zA-Z0-9_-]/, "_")
+  cmd_slug = command.to_s.gsub(/[^a-zA-Z0-9_-]/, "_")
+  filename = format("%03d-%s-%s.json", seq, step_slug, cmd_slug)
+  ok = payload[:ok] == true
+  recorded_at = Time.now.utc.iso8601
+  entry = {
+    "seq" => seq,
+    "recorded_at" => recorded_at,
+    "command" => command,
+    "playbook" => name,
+    "step" => step,
+    "ok" => ok,
+    "exit_code" => ok ? 0 : 1
+  }
+  if request_parsed
+    entry["request"] = request_value
+  else
+    entry["raw_request"] = raw_input
+  end
+  entry["receipt"] = payload
+  File.write(File.join(record_dir, filename), "#{JSON.pretty_generate(entry)}\n")
+
+  summary = {
+    "seq" => seq,
+    "recorded_at" => recorded_at,
+    "command" => command,
+    "playbook" => name,
+    "step" => step,
+    "ok" => ok,
+    "exit_code" => entry["exit_code"],
+    "file" => filename
+  }
+  summary["verdict"] = payload[:verdict] if payload.key?(:verdict)
+  summary["next"] = payload[:next] if payload.key?(:next)
+  summary["invalidate"] = payload[:invalidate] if payload.key?(:invalidate)
+  summary["error"] = payload[:error] if payload.key?(:error)
+  File.open(File.join(record_dir, "index.jsonl"), "a") { |file| file.puts(JSON.generate(summary)) }
+end
+
+def execute(config, command, name, step, request, options = {})
   stages = config.fetch("stages")
   playbook = config.fetch("playbooks").fetch(name)
   steps = playbook.fetch("steps")
@@ -146,7 +342,15 @@ def execute(config, command, name, step, request)
   end
 
   output = stage ? stage.fetch("output") : playbook.fetch("produces").fetch(step)
+  candidate_checked = false
+  if inputs.include?("candidate")
+    verify_candidate_artifact(artifacts.fetch("candidate"), options)
+    candidate_checked = true
+  end
+
   if command == "enter"
+    check(!options[:verify_candidate] || candidate_checked,
+          "--verify-candidate requires a step that consumes or produces candidate")
     risks = request.fetch("risks", [])
     check(risks.is_a?(Array), "risks must be an array")
     triggers = playbook.fetch("triggers", {})
@@ -170,12 +374,17 @@ def execute(config, command, name, step, request)
   end
 
   record = artifact(artifacts, output, requirements.fetch(output, []))
+  if output == "candidate"
+    verify_candidate_artifact(record, options)
+    candidate_checked = true
+  end
+  check(!options[:verify_candidate] || candidate_checked,
+        "--verify-candidate requires a step that consumes or produces candidate")
   if step == "plan"
     check(record.fetch("brief_revision") == artifacts.fetch("brief").fetch("revision"),
           "plan_record: stale brief revision")
   elsif step == "verify"
-    check(record.fetch("candidate_revision") == artifacts.fetch("candidate").fetch("revision"),
-          "verification_record: stale candidate revision")
+    validate_verification_record(record, artifacts.fetch("candidate"))
     verdict = record.fetch("verdict")
     target = playbook.fetch("on_verify").fetch(verdict) { raise ArgumentError, "unknown verdict: #{verdict}" }
     # A rollback invalidates the target output and every downstream handoff.
@@ -194,20 +403,52 @@ end
 begin
   config = YAML.safe_load(File.read(CONFIG_PATH))
   validate_config(config)
-  command, name, step = ARGV
+  positional, options = parse_args(ARGV)
+  command = positional.first
   result = case command
            when "validate"
+             check(positional.length == 1 && options.empty?, USAGE)
              { playbooks: config.fetch("playbooks").keys }
            when "validate-skills"
+             check(positional.length == 1 && options.empty?, USAGE)
              tracks = config.fetch("stages").values.flat_map { |stage| stage.fetch("tracks") }
              specs = tracks.flat_map { |track| skill_specs(track) }
              calls = resolve_calls(specs.uniq { |spec| spec.fetch("skill") },
                                    config.fetch("skill_bindings", {}))
              { skills: calls.to_h { |call| [call.fetch("skill"), call.fetch("invocation").fetch("path")] } }
+           when "candidate-manifest"
+             check(!options.key?(:record_dir) && !options.key?(:verify_candidate), USAGE)
+             build_candidate_manifest(positional.drop(1), options[:base_dir] || CONFIG_DIR)
            when "enter", "finish"
-             execute(config, command, name, step, JSON.parse($stdin.read))
+             check(positional.length == 3, USAGE)
+             check(!options.key?(:base_dir) || options[:verify_candidate],
+                   "--base-dir requires --verify-candidate for enter and finish")
+             name, step = positional[1], positional[2]
+             raw_input = $stdin.read
+             request_parsed = false
+             request_value = nil
+             begin
+               request_value = JSON.parse(raw_input)
+               request_parsed = true
+               step_result = execute(config, command, name, step, request_value, options)
+               if options[:record_dir]
+                 record_stage_event(options[:record_dir], command, name, step,
+                                    request_parsed, request_value, raw_input, { ok: true }.merge(step_result))
+               end
+               step_result
+             rescue ArgumentError, KeyError, TypeError, SystemCallError, JSON::ParserError => error
+               if options[:record_dir]
+                 begin
+                   record_stage_event(options[:record_dir], command, name, step,
+                                      request_parsed, request_value, raw_input, { ok: false, error: error.message })
+                 rescue SystemCallError
+                   # Preserve the original stage error if recording itself also fails.
+                 end
+               end
+               raise
+             end
            else
-             raise ArgumentError, "usage: workflow_stage.rb validate | validate-skills | enter PLAYBOOK STEP | finish PLAYBOOK STEP"
+             raise ArgumentError, USAGE
            end
   puts JSON.generate({ ok: true }.merge(result))
 rescue ArgumentError, KeyError, TypeError, SystemCallError, JSON::ParserError, Psych::Exception => error

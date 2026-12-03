@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise both playbooks against the pinned Skill checkouts."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -212,6 +213,196 @@ def check_route(scenario, first, implementation, example, skills):
     print(f"{scenario}: all four stages, conditional review methods, error exits and five verify routes passed")
 
 
+def check_record_dir():
+    state = json.loads((ROOT / "examples/bug-fix-plan.json").read_text(encoding="utf-8"))
+    with TemporaryDirectory() as directory:
+        record_dir = Path(directory) / "nested/records"
+        baseline_enter = invoke("enter", "bug_fix", "diagnose", state={"artifacts": {}, "risks": ["unclear_call_chain"]})
+        recorded_enter = invoke(
+            "enter", "bug_fix", "diagnose", "--record-dir", str(record_dir),
+            state={"artifacts": {}, "risks": ["unclear_call_chain"]},
+        )
+        assert recorded_enter == baseline_enter
+
+        baseline_finish = invoke("finish", "bug_fix", "diagnose", state=state)
+        recorded_finish = invoke(
+            "--record-dir=" + str(record_dir), "finish", "bug_fix", "diagnose",
+            state=state,
+        )
+        assert recorded_finish == baseline_finish
+
+        # Failed validation and malformed JSON should both be recorded without breaking error contract.
+        invoke("enter", "bug_fix", "plan", "--record-dir", str(record_dir),
+               state={"artifacts": {}}, error="missing artifact: brief")
+        invoke("enter", "bug_fix", "plan", "--record-dir", str(record_dir),
+               raw="{", error="unexpected")
+
+        # Repeated step invocations (e.g. after rollback) increment seq without overwriting earlier files.
+        invoke("enter", "bug_fix", "diagnose", "--record-dir", str(record_dir),
+               state={"artifacts": {}, "risks": []})
+
+        index_lines = [
+            json.loads(line)
+            for line in (record_dir / "index.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        assert [item["seq"] for item in index_lines] == [1, 2, 3, 4, 5], index_lines
+        assert [item["file"] for item in index_lines] == [
+            "001-diagnose-enter.json",
+            "002-diagnose-finish.json",
+            "003-plan-enter.json",
+            "004-plan-enter.json",
+            "005-diagnose-enter.json",
+        ], index_lines
+        assert [item["ok"] for item in index_lines] == [True, True, False, False, True], index_lines
+        assert index_lines[1]["next"] == "plan", index_lines[1]
+        assert "missing artifact: brief" in index_lines[2]["error"], index_lines[2]
+
+        rec1 = json.loads((record_dir / "001-diagnose-enter.json").read_text(encoding="utf-8"))
+        assert rec1["seq"] == 1 and rec1["ok"] is True and rec1["exit_code"] == 0, rec1
+        assert rec1["recorded_at"].endswith("Z"), rec1
+        assert rec1["request"] == {"artifacts": {}, "risks": ["unclear_call_chain"]}, rec1
+        assert rec1["receipt"] == baseline_enter, rec1
+
+        rec4 = json.loads((record_dir / "004-plan-enter.json").read_text(encoding="utf-8"))
+        assert rec4["ok"] is False and rec4["exit_code"] == 1 and rec4["raw_request"] == "{", rec4
+        assert "request" not in rec4 and rec4["receipt"]["ok"] is False, rec4
+
+        invoke("validate", "--record-dir", str(record_dir), error="usage:")
+        invoke("validate-skills", "--record-dir", str(record_dir), error="usage:")
+        invoke("enter", "bug_fix", "diagnose", "--unknown-flag", state={"artifacts": {}}, error="unknown option")
+    print("record-dir: snapshot/receipt capture, rollback sequence and error recording passed")
+
+
+def check_candidate_manifest_and_reviews():
+    state = json.loads((ROOT / "examples/feature-plan.json").read_text(encoding="utf-8"))
+    artifacts = state["artifacts"]
+    artifacts["plan_record"] = {
+        "brief_revision": artifacts["brief"]["revision"],
+        "tasks": ["T1"],
+        "acceptance_mapping": artifacts["brief"]["acceptance"],
+        "unresolved": [],
+    }
+    with TemporaryDirectory() as directory:
+        base = Path(directory) / "proj"
+        (base / "scripts").mkdir(parents=True)
+        (base / "README.md").write_text("hello\n", encoding="utf-8")
+        (base / "scripts/tool.sh").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        outside = Path(directory) / "outside.txt"
+        outside.write_text("secret\n", encoding="utf-8")
+
+        m1 = invoke("candidate-manifest", "--base-dir", str(base), "scripts/tool.sh", "README.md")
+        m2 = invoke("candidate-manifest", "--base-dir=" + str(base), "README.md", "scripts/tool.sh")
+        assert m1 == m2, (m1, m2)
+        assert list(m1["file_sha256"].keys()) == ["README.md", "scripts/tool.sh"], m1
+
+        expected_readme = hashlib.sha256(b"hello\n").hexdigest()
+        expected_tool = hashlib.sha256(b"#!/bin/sh\necho ok\n").hexdigest()
+        assert m1["file_sha256"] == {"README.md": expected_readme, "scripts/tool.sh": expected_tool}
+        canonical = f"{expected_readme}  README.md\n{expected_tool}  scripts/tool.sh\n"
+        assert m1["revision"] == "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
+
+        invoke("candidate-manifest", "--base-dir", str(base), error="at least one file path")
+        invoke("candidate-manifest", "--base-dir", str(base), "missing.txt", error="unreadable candidate file")
+        invoke("candidate-manifest", "--base-dir", str(base), "../outside.txt", error="escapes base_dir")
+        invoke("candidate-manifest", "--base-dir", str(base), "README.md", "./README.md", error="duplicate candidate file")
+
+        artifacts["candidate"] = {
+            "revision": m1["revision"],
+            "file_sha256": m1["file_sha256"],
+        }
+        baseline_impl = invoke("finish", "feature", "implement", state=state)
+        verified_impl = invoke(
+            "finish", "feature", "implement", "--verify-candidate", "--base-dir", str(base),
+            state=state,
+        )
+        assert verified_impl == baseline_impl
+
+        baseline_verify_enter = invoke("enter", "feature", "verify", state=state)
+        verified_verify_enter = invoke(
+            "enter", "feature", "verify", "--verify-candidate", "--base-dir", str(base),
+            state=state,
+        )
+        assert verified_verify_enter == baseline_verify_enter
+
+        # Custom non-sha256 revision with valid file_sha256 also works with --verify-candidate.
+        custom_candidate = {**artifacts["candidate"], "revision": "candidate-custom-v1"}
+        invoke("finish", "feature", "implement", "--verify-candidate", "--base-dir", str(base),
+               state={**state, "artifacts": {**artifacts, "candidate": custom_candidate}})
+
+        # Tampered sha256 revision fails manifest check.
+        tampered_rev = {**artifacts["candidate"], "revision": "sha256:" + "0" * 64}
+        invoke("enter", "feature", "verify", "--verify-candidate", "--base-dir", str(base),
+               state={**state, "artifacts": {**artifacts, "candidate": tampered_rev}},
+               error="revision does not match file_sha256 manifest")
+
+        # Invalid file_sha256 structure is rejected even without --verify-candidate.
+        invoke("enter", "feature", "verify",
+               state={**state, "artifacts": {**artifacts, "candidate": {"revision": "v1", "file_sha256": {"../x": "0" * 64}}}},
+               error="path must be relative inside project")
+        invoke("enter", "feature", "verify",
+               state={**state, "artifacts": {**artifacts, "candidate": {"revision": "v1", "file_sha256": {"README.md": "not-hex"}}}},
+               error="invalid sha256 digest")
+
+        # Flag guardrails.
+        invoke("enter", "feature", "plan", "--verify-candidate", state=state,
+               error="--verify-candidate requires a step that consumes or produces candidate")
+        invoke("enter", "feature", "verify", "--base-dir", str(base), state=state,
+               error="--base-dir requires --verify-candidate")
+        invoke("enter", "feature", "verify", "--verify-candidate", "--base-dir", str(base),
+               state={**state, "artifacts": {**artifacts, "candidate": {"revision": "legacy-only"}}},
+               error="missing file_sha256 for verification")
+
+        # Optional executor, candidate_file_sha256, and reviews in verification_record.
+        verification = {
+            "candidate_revision": m1["revision"],
+            "candidate_file_sha256": m1["file_sha256"],
+            "executor": "lead-agent",
+            "acceptance_results": {identifier: "pass" for identifier in artifacts["brief"]["acceptance"]},
+            "findings": [],
+            "reviews": [
+                {
+                    "track": "independent_review",
+                    "executor": "reviewer-subagent",
+                    "mode": "separate_subagent",
+                    "candidate_revision": m1["revision"],
+                    "candidate_file_sha256": m1["file_sha256"],
+                    "methods": ["pstack/blast-radius"],
+                }
+            ],
+            "verdict": "pass",
+        }
+        verify_state = {**state, "artifacts": {**artifacts, "verification_record": verification}}
+        baseline_vf = invoke("finish", "feature", "verify", state=verify_state)
+        verified_vf = invoke("finish", "feature", "verify", "--verify-candidate", "--base-dir", str(base),
+                             state=verify_state)
+        assert verified_vf == baseline_vf and verified_vf["next"] == "done"
+
+        # Stale review revision or mismatched file_sha256 is rejected.
+        stale_review = {**verification, "reviews": [{**verification["reviews"][0], "candidate_revision": "sha256:" + "1" * 64}]}
+        invoke("finish", "feature", "verify",
+               state={**state, "artifacts": {**artifacts, "verification_record": stale_review}},
+               error="stale review candidate revision")
+
+        bad_review_files = {
+            **verification,
+            "reviews": [{**verification["reviews"][0], "candidate_file_sha256": {"README.md": "0" * 64}}],
+        }
+        invoke("finish", "feature", "verify",
+               state={**state, "artifacts": {**artifacts, "verification_record": bad_review_files}},
+               error="review candidate_file_sha256 mismatch")
+
+        missing_exec = {**verification, "reviews": [{"candidate_revision": m1["revision"]}]}
+        invoke("finish", "feature", "verify",
+               state={**state, "artifacts": {**artifacts, "verification_record": missing_exec}},
+               error="missing executor")
+
+        # Modifying a candidate file on disk causes --verify-candidate to fail.
+        (base / "README.md").write_text("modified\n", encoding="utf-8")
+        invoke("enter", "feature", "verify", "--verify-candidate", "--base-dir", str(base),
+               state=state, error="file_sha256 mismatch for README.md")
+    print("candidate-manifest & reviews: fingerprinting, on-disk verification and review receipts passed")
+
+
 def main():
     assert invoke("validate")["playbooks"] == ["feature", "bug_fix"]
     skills = invoke("validate-skills")["skills"]
@@ -240,6 +431,8 @@ def main():
     check_route("bug_fix", "diagnose", "fix", "bug-fix-plan.json", skills)
     check_pstack_tracks(skills)
     check_invalid_triggers()
+    check_record_dir()
+    check_candidate_manifest_and_reviews()
 
 
 if __name__ == "__main__":
