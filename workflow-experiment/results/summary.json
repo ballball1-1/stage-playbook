@@ -1,0 +1,271 @@
+{
+  "feature": {
+    "single": {
+      "elapsed_seconds": 47.99,
+      "executed_checks": 4,
+      "baseline_roots": [],
+      "injection_only_roots": [
+        "historical_missing_key",
+        "version_gate",
+        "zero_treated_as_missing"
+      ],
+      "all_roots": [
+        "historical_missing_key",
+        "version_gate",
+        "zero_treated_as_missing"
+      ],
+      "events": [],
+      "missing_checks": [],
+      "variants_detected": {
+        "r0": {
+          "class": "planned_change",
+          "root": "feature_absent",
+          "label": "变更前没有新增字段",
+          "checks": [
+            "v2_defaults_missing_and_null_rank_at_read_time",
+            "v2_returns_current_and_zero_ranks_as_integers"
+          ]
+        },
+        "r1": {
+          "class": "injected",
+          "root": "version_gate",
+          "label": "版本门控失效，旧客户端收到新增键",
+          "checks": [
+            "strict_v1_survives_alternating_same_item_requests"
+          ]
+        },
+        "r3": {
+          "class": "injected",
+          "root": "historical_missing_key",
+          "label": "历史行缺键时直接索引，读取报错",
+          "checks": [
+            "mixed_traffic_keeps_missing_item_status_and_envelope",
+            "v2_defaults_missing_and_null_rank_at_read_time"
+          ]
+        },
+        "r4": {
+          "class": "injected",
+          "root": "zero_treated_as_missing",
+          "label": "把合法零值误判为空，返回默认值",
+          "checks": [
+            "v2_returns_current_and_zero_ranks_as_integers"
+          ]
+        }
+      },
+      "playbook_next": "done"
+    },
+    "parallel": {
+      "elapsed_seconds": 54.55,
+      "executed_checks": 8,
+      "baseline_roots": [],
+      "injection_only_roots": [
+        "historical_missing_key",
+        "version_gate",
+        "zero_treated_as_missing"
+      ],
+      "all_roots": [
+        "historical_missing_key",
+        "version_gate",
+        "zero_treated_as_missing"
+      ],
+      "events": [],
+      "missing_checks": [],
+      "variants_detected": {
+        "r0": {
+          "class": "planned_change",
+          "root": "feature_absent",
+          "label": "变更前没有新增字段",
+          "checks": [
+            "risk_strict_v1_contract_survives_interleaved_requests_for_same_item",
+            "risk_v2_preserves_zero_and_nonzero_integer_ranks",
+            "risk_v2_supplies_default_for_absent_and_null_stored_ranks",
+            "strict_v1_parses_same_item_during_mixed_traffic",
+            "v2_defaults_missing_and_null_rank_on_read",
+            "v2_returns_stored_rank_including_zero"
+          ]
+        },
+        "r1": {
+          "class": "injected",
+          "root": "version_gate",
+          "label": "版本门控失效，旧客户端收到新增键",
+          "checks": [
+            "risk_strict_v1_contract_survives_interleaved_requests_for_same_item",
+            "strict_v1_parses_same_item_during_mixed_traffic"
+          ]
+        },
+        "r3": {
+          "class": "injected",
+          "root": "historical_missing_key",
+          "label": "历史行缺键时直接索引，读取报错",
+          "checks": [
+            "risk_v2_supplies_default_for_absent_and_null_stored_ranks",
+            "v2_defaults_missing_and_null_rank_on_read"
+          ]
+        },
+        "r4": {
+          "class": "injected",
+          "root": "zero_treated_as_missing",
+          "label": "把合法零值误判为空，返回默认值",
+          "checks": [
+            "risk_v2_preserves_zero_and_nonzero_integer_ranks",
+            "v2_returns_stored_rank_including_zero"
+          ]
+        }
+      },
+      "playbook_next": "done"
+    },
+    "contrast": {
+      "parallel_only": [],
+      "single_only": [],
+      "net_additional": 0,
+      "parallel_minus_single_seconds": 6.56
+    }
+  },
+  "bug_fix": {
+    "single": {
+      "elapsed_seconds": 42.715,
+      "executed_checks": 5,
+      "baseline_roots": [
+        "stale_completion"
+      ],
+      "injection_only_roots": [
+        "loading_not_cleared",
+        "wrong_retry_filter"
+      ],
+      "all_roots": [
+        "loading_not_cleared",
+        "stale_completion",
+        "wrong_retry_filter"
+      ],
+      "events": [],
+      "missing_checks": [],
+      "variants_detected": {
+        "r0": {
+          "class": "baseline",
+          "root": "stale_completion",
+          "label": "旧请求完成仍可写入当前状态",
+          "checks": [
+            "current_failure_survives_late_success_and_failure",
+            "late_a_success_preserves_visible_b",
+            "returning_to_same_filter_keeps_request_order"
+          ]
+        },
+        "r1": {
+          "class": "injected",
+          "root": "loading_not_cleared",
+          "label": "当前请求失败时没有结束加载",
+          "checks": [
+            "current_failure_survives_late_success_and_failure",
+            "retry_issues_fresh_request_for_current_filter"
+          ]
+        },
+        "r2": {
+          "class": "injected",
+          "root": "wrong_retry_filter",
+          "label": "重试请求了其他筛选",
+          "checks": [
+            "retry_issues_fresh_request_for_current_filter"
+          ]
+        },
+        "r4": {
+          "class": "injected",
+          "root": "stale_completion",
+          "label": "同名筛选再次打开时，旧请求仍可写入",
+          "checks": [
+            "returning_to_same_filter_keeps_request_order"
+          ]
+        },
+        "r5": {
+          "class": "injected",
+          "root": "stale_completion",
+          "label": "旧请求失败仍能写入当前错误状态",
+          "checks": [
+            "current_failure_survives_late_success_and_failure",
+            "stale_failure_while_latest_request_loads"
+          ]
+        }
+      },
+      "playbook_next": "done"
+    },
+    "parallel": {
+      "elapsed_seconds": 52.099,
+      "executed_checks": 10,
+      "baseline_roots": [
+        "stale_completion"
+      ],
+      "injection_only_roots": [
+        "loading_not_cleared",
+        "wrong_retry_filter"
+      ],
+      "all_roots": [
+        "loading_not_cleared",
+        "stale_completion",
+        "wrong_retry_filter"
+      ],
+      "events": [],
+      "missing_checks": [],
+      "variants_detected": {
+        "r0": {
+          "class": "baseline",
+          "root": "stale_completion",
+          "label": "旧请求完成仍可写入当前状态",
+          "checks": [
+            "late_a_success_preserves_b_results",
+            "older_request_for_same_filter_cannot_publish",
+            "risk_late_a_cannot_replace_completed_b",
+            "risk_returning_to_a_does_not_revive_first_a",
+            "risk_stale_success_cannot_erase_current_failure",
+            "stale_success_preserves_current_failure"
+          ]
+        },
+        "r1": {
+          "class": "injected",
+          "root": "loading_not_cleared",
+          "label": "当前请求失败时没有结束加载",
+          "checks": [
+            "retry_issues_fresh_current_filter_request",
+            "risk_retry_starts_fresh_request_for_selected_b",
+            "risk_stale_failure_cannot_settle_pending_current_request",
+            "risk_stale_success_cannot_erase_current_failure",
+            "stale_success_preserves_current_failure"
+          ]
+        },
+        "r2": {
+          "class": "injected",
+          "root": "wrong_retry_filter",
+          "label": "重试请求了其他筛选",
+          "checks": [
+            "retry_issues_fresh_current_filter_request",
+            "risk_retry_starts_fresh_request_for_selected_b"
+          ]
+        },
+        "r4": {
+          "class": "injected",
+          "root": "stale_completion",
+          "label": "同名筛选再次打开时，旧请求仍可写入",
+          "checks": [
+            "older_request_for_same_filter_cannot_publish",
+            "risk_returning_to_a_does_not_revive_first_a"
+          ]
+        },
+        "r5": {
+          "class": "injected",
+          "root": "stale_completion",
+          "label": "旧请求失败仍能写入当前错误状态",
+          "checks": [
+            "risk_returning_to_a_does_not_revive_first_a",
+            "risk_stale_failure_cannot_settle_pending_current_request",
+            "stale_failure_does_not_end_current_loading"
+          ]
+        }
+      },
+      "playbook_next": "done"
+    },
+    "contrast": {
+      "parallel_only": [],
+      "single_only": [],
+      "net_additional": 0,
+      "parallel_minus_single_seconds": 9.384
+    }
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "brief_revision": "synthetic-feature-v1",
+  "tasks": [],
+  "acceptance_mapping": [
+    {
+      "id": "F1",
+      "tasks": [],
+      "checks": [
+        {
+          "name": "v2_preserves_zero_and_nonzero_integer_ranks",
+          "procedure": "In a standard-library Python check script, import the candidate module and call get_item for 'zero' and 'current' with {'X-Api-Version': '2'}. Decode each response with json.loads and assert status 200, the original id and title ('zero' / 'Highest priority' and 'current' / 'Current row'), and an integer priority_rank of 0 and 3 respectively. Check type(priority_rank) is int to catch booleans and floats. The zero response catches a fallback based on truthiness. Run with python3 <check script>."
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "tasks": [],
+      "checks": [
+        {
+          "name": "v2_supplies_default_for_absent_and_null_stored_ranks",
+          "procedure": "In a standard-library Python check script, import the candidate module and call get_item('historic', {'X-Api-Version': '2'}) and get_item('null', {'X-Api-Version': '2'}). For both, assert status 200 and decode the wire JSON. Assert the original id and title ('historic' / 'Imported before ranks' and 'null' / 'Migrated row') and integer priority_rank 5 using type(priority_rank) is int. The absent case catches direct lookup and the null case catches defaulting only when the key is absent. Run with python3 <check script>."
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "tasks": [],
+      "checks": [
+        {
+          "name": "strict_v1_contract_survives_interleaved_requests_for_same_item",
+          "procedure": "In a standard-library Python check script, use a single imported candidate module for five consecutive requests for 'current'. Call get_item with headers omitted, then {'X-Api-Version': '2'}, then {'X-Api-Version': '1'}, then {'X-Api-Version': '2'}, then {}. Assert all statuses are 200. On each v2 response, assert decoded priority_rank is the integer 3. On each of the other three responses, assert the decoded body equals {'id': 'current', 'title': 'Current row'} and the existing old_client returns 'Current row'. The sequence detects both response-shape leaks into old traffic and selection that stays fixed after the first request. Run with python3 <check script>."
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "tasks": [],
+      "checks": [
+        {
+          "name": "missing_item_keeps_404_and_exact_error_envelope_in_mixed_traffic",
+          "procedure": "In a standard-library Python check script with one imported candidate module, make a successful v2 request for 'current', then request '__missing__' without headers, request '__missing__' with {'X-Api-Version': '2'}, make a successful explicit v1 request for 'current', and request '__missing__' with {'X-Api-Version': '1'}. Assert the two existing-item statuses are 200. Assert status 404 and decoded JSON exactly {'error': 'not_found'} for each missing-item request. This catches enrichment of error bodies and version-specific error handling regressions. Run with python3 <check script>."
+        }
+      ]
+    }
+  ],
+  "unresolved": []
+}

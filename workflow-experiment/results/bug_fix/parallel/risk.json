@@ -1,0 +1,45 @@
+{
+  "brief_revision": "synthetic-bug-fix-v1",
+  "tasks": [],
+  "acceptance_mapping": [
+    {
+      "id": "B1",
+      "tasks": [],
+      "checks": [
+        {
+          "name": "late_a_cannot_replace_completed_b",
+          "procedure": "Run the translated check in python3 check_bug_fix.py against the candidate bug_fix module using its real Transport and a fresh FilterView. Select A, then B, capturing both returned request IDs. Resolve B with ['B result']. Assert (items, error, loading) is (['B result'], None, False). Then resolve A with ['late A'] and assert the same tuple. The expected baseline failure is items becoming ['late A'] at the final assertion."
+        },
+        {
+          "name": "returning_to_a_does_not_revive_first_a",
+          "procedure": "Run the translated check in python3 check_bug_fix.py against the candidate bug_fix module using its real Transport and a fresh FilterView. Select A, B, then A again without completing any requests. Capture all three returned IDs. Resolve the second A with ['second A'] and assert (items, error, loading) is (['second A'], None, False). Resolve the first A with ['first A'] and assert the same tuple. Reject B with 'stale B' and assert the same tuple again. This catches guards that only compare the selected filter."
+        }
+      ]
+    },
+    {
+      "id": "B2",
+      "tasks": [],
+      "checks": [
+        {
+          "name": "stale_failure_cannot_settle_pending_current_request",
+          "procedure": "Run the translated check in python3 check_bug_fix.py against the candidate bug_fix module using its real Transport and a fresh FilterView. Select A, then B, capturing IDs. Reject A with 'A failed' before B completes. Assert error is None and loading is True. Reject B with 'B failed' and assert error equals 'B failed' and loading is False."
+        },
+        {
+          "name": "stale_success_cannot_erase_current_failure",
+          "procedure": "Run the translated check in python3 check_bug_fix.py against the candidate bug_fix module using its real Transport and a fresh FilterView. Select A, then B, capturing IDs. Reject B with 'B failed' and assert error equals 'B failed' and loading is False. Snapshot items as a list copy. Resolve A with ['late A'] and assert items equal the snapshot, error still equals 'B failed', and loading remains False. The expected baseline failure is publication of ['late A']."
+        }
+      ]
+    },
+    {
+      "id": "B3",
+      "tasks": [],
+      "checks": [
+        {
+          "name": "retry_starts_fresh_request_for_selected_b",
+          "procedure": "Run the translated check in python3 check_bug_fix.py against the candidate bug_fix module using its real Transport and a fresh FilterView. Select A and resolve it with ['initial A']. Select B and reject it with 'B failed'. Assert error equals 'B failed' and loading is False. Call retry() and assert its returned ID differs from both previous IDs, that Transport.pending at the retry ID has key B, that error is None, and that loading is True. Resolve the retry ID with ['retried B'] and assert (items, error, loading) is (['retried B'], None, False)."
+        }
+      ]
+    }
+  ],
+  "unresolved": []
+}

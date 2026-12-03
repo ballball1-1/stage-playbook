@@ -1,0 +1,69 @@
+{
+  "brief_revision": "synthetic-bug-fix-v1",
+  "tasks": [
+    {
+      "id": "T1",
+      "scope": "Translate the mapped probes into a Python standard-library check script using fresh Transport and FilterView instances per case. Record the baseline behavior before editing bug_fix.py.",
+      "depends_on": [],
+      "done": "Run python3 check_bug_fix.py on the baseline and read the output and exit status. The direct reproduction fails because late A replaces already visible B, while the ordinary failure-and-retry path passes."
+    },
+    {
+      "id": "T2",
+      "scope": "In FilterView.select, guard the completion callback by the active request ID before any change to items, error, or loading. Keep retry on the select path so it also gets a fresh request ID for the current filter.",
+      "depends_on": [
+        "T1"
+      ],
+      "done": "Run the same python3 check_bug_fix.py after the change and confirm exit zero and all five named cases passing. Report the baseline mismatch and the final results from the command output."
+    }
+  ],
+  "acceptance_mapping": [
+    {
+      "id": "B1",
+      "tasks": [
+        "T1",
+        "T2"
+      ],
+      "checks": [
+        {
+          "name": "late_a_success_preserves_visible_b",
+          "procedure": "In python3 check_bug_fix.py, create a fresh view and transport, call select('A') and select('B'), and retain both returned IDs. Resolve B with ['b-new'] and assert those items are visible, then resolve A with ['a-old'] and assert the visible items are still ['b-new']. The baseline is expected to end at ['a-old'], which confirms the reported reproduction."
+        },
+        {
+          "name": "returning_to_same_filter_keeps_request_order",
+          "procedure": "In python3 check_bug_fix.py, use a fresh view and transport and select A, B, then A again before any completion. Resolve the second A with ['a-current'], then the first A with ['a-old'], then B with ['b-old']. Assert after each completion that items equal ['a-current'], error is None, and loading is False. This distinguishes request identity from matching the selected filter."
+        }
+      ]
+    },
+    {
+      "id": "B2",
+      "tasks": [
+        "T1",
+        "T2"
+      ],
+      "checks": [
+        {
+          "name": "stale_failure_while_latest_request_loads",
+          "procedure": "In python3 check_bug_fix.py, use a fresh view and transport and select A and then B. Reject A with 'A failed' while B is pending. Assert items are [], error is None, and loading is True. Resolve B with ['b-live'] and assert items are ['b-live'], error is None, and loading is False."
+        },
+        {
+          "name": "current_failure_survives_late_success_and_failure",
+          "procedure": "In python3 check_bug_fix.py, use a fresh view and transport and select A, B, then C. Reject C with 'C failed' and assert items are [], error is 'C failed', and loading is False. Resolve A with ['a-old'], then reject B with 'B failed'. After each stale completion, assert items are still [], error is still 'C failed', and loading is still False."
+        }
+      ]
+    },
+    {
+      "id": "B3",
+      "tasks": [
+        "T1",
+        "T2"
+      ],
+      "checks": [
+        {
+          "name": "retry_issues_fresh_request_for_current_filter",
+          "procedure": "In python3 check_bug_fix.py, use a fresh view and transport, select A and resolve it with ['a-data'], then select B and reject it with 'B failed'. Assert error is 'B failed' and loading is False. Call retry(), assert the returned ID differs from the failed request ID and its Transport.pending entry has key B, and assert error is None and loading is True before completing the retry. Resolve the retry with ['b-retry'] and assert those items are visible, error is None, and loading is False."
+        }
+      ]
+    }
+  ],
+  "unresolved": []
+}

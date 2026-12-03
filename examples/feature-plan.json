@@ -1,0 +1,11 @@
+{
+  "artifacts": {
+    "brief": {
+      "revision": "design-v1",
+      "scope": "新增逾期筛选",
+      "design_decision": "以调用方传入的业务日期为准",
+      "acceptance": {"F1": "系统日期不同也要按传入日期计算"}
+    }
+  },
+  "risks": ["time_boundary"]
+}

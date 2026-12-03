@@ -1,0 +1,17 @@
+{
+  "feature": {
+    "reference": "r2",
+    "r0": {"class": "planned_change", "root": "feature_absent", "label": "变更前没有新增字段"},
+    "r1": {"class": "injected", "root": "version_gate", "label": "版本门控失效，旧客户端收到新增键"},
+    "r3": {"class": "injected", "root": "historical_missing_key", "label": "历史行缺键时直接索引，读取报错"},
+    "r4": {"class": "injected", "root": "zero_treated_as_missing", "label": "把合法零值误判为空，返回默认值"}
+  },
+  "bug_fix": {
+    "reference": "r3",
+    "r0": {"class": "baseline", "root": "stale_completion", "label": "旧请求完成仍可写入当前状态"},
+    "r1": {"class": "injected", "root": "loading_not_cleared", "label": "当前请求失败时没有结束加载"},
+    "r2": {"class": "injected", "root": "wrong_retry_filter", "label": "重试请求了其他筛选"},
+    "r4": {"class": "injected", "root": "stale_completion", "label": "同名筛选再次打开时，旧请求仍可写入"},
+    "r5": {"class": "injected", "root": "stale_completion", "label": "旧请求失败仍能写入当前错误状态"}
+  }
+}

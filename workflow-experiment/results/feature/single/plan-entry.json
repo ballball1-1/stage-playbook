@@ -1,0 +1,53 @@
+[
+  {
+    "ok": true,
+    "step": "design",
+    "inputs": [],
+    "output": "brief",
+    "tracks": [],
+    "merge": null,
+    "exit": null
+  },
+  {
+    "ok": true,
+    "step": "design",
+    "next": "plan",
+    "invalidate": []
+  },
+  {
+    "ok": true,
+    "step": "plan",
+    "inputs": [
+      "brief"
+    ],
+    "output": "plan_record",
+    "tracks": [
+      {
+        "id": "breakdown",
+        "when": "always",
+        "skill": "addyosmani/planning-and-task-breakdown",
+        "returns": "任务 ID、范围、依赖、完成条件",
+        "invocation": {
+          "method": "read_skill_file",
+          "path": ".workflow-skills/addyosmani-agent-skills/skills/planning-and-task-breakdown/SKILL.md",
+          "resource_dir": ".workflow-skills/addyosmani-agent-skills/skills/planning-and-task-breakdown",
+          "sha256": "79a81f25f4e32ad94fb654e6fa85f63cc69455f1ff2edc8704647d4e0d6c23e1"
+        }
+      },
+      {
+        "id": "risk_checks",
+        "when": "independent_risk",
+        "skill": "addyosmani/test-driven-development",
+        "returns": "对应验收 ID 的场景、预期及运行方法",
+        "invocation": {
+          "method": "read_skill_file",
+          "path": ".workflow-skills/addyosmani-agent-skills/skills/test-driven-development/SKILL.md",
+          "resource_dir": ".workflow-skills/addyosmani-agent-skills/skills/test-driven-development",
+          "sha256": "e091e4569a448c03bce50e2eef565f10c04a24d58392b454ae625804132f2ac0"
+        }
+      }
+    ],
+    "merge": "按验收 ID 汇总，明确冲突与证据。主 Agent 提交唯一版本。",
+    "exit": "每条必验条件都有实现任务和验证方法，且无阻塞未决项。"
+  }
+]

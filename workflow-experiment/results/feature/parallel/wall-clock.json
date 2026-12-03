@@ -1,0 +1,9 @@
+{
+  "method": "Host dispatch trace to frozen plan.json mtime, relative to the first dispatch",
+  "dispatch_offset_seconds": {
+    "breakdown": 0.0,
+    "risk": 7.185
+  },
+  "freeze_offset_seconds": 54.550452,
+  "elapsed_seconds": 54.55
+}

@@ -1,0 +1,15 @@
+--- r0/bug_fix.py
++++ r3/bug_fix.py
+@@ -35,10 +35,10 @@
+         self.error = None
+ 
+         def completed(data, error):
++            if self.active != request_id:
++                return
+             if error is None:
+                 self.items = data
+-            if self.active != request_id:
+-                return
+             self.error = error
+             self.loading = False
+ 

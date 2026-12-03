@@ -1,0 +1,143 @@
+{
+  "record": {
+    "candidate_revision": "98f501d75eacc5e42a1d91d2d121abe03bb528ea9a1030fbd8d144ab07e74757",
+    "candidate_fixture_ref": "r3",
+    "recorded_environment": "workflow-experiment/results/inputs.json",
+    "independent_evidence": "workflow-experiment/results/bug_fix/oracle-runs.json",
+    "acceptance_results": {
+      "B1": {
+        "late_a_success_preserves_b_results": {
+          "tests": [
+            "late_a_success_preserves_b_results"
+          ],
+          "result": "passed"
+        },
+        "older_request_for_same_filter_cannot_publish": {
+          "tests": [
+            "older_request_for_same_filter_cannot_publish"
+          ],
+          "result": "passed"
+        },
+        "risk_late_a_cannot_replace_completed_b": {
+          "tests": [
+            "risk_late_a_cannot_replace_completed_b"
+          ],
+          "result": "passed"
+        },
+        "risk_returning_to_a_does_not_revive_first_a": {
+          "tests": [
+            "risk_returning_to_a_does_not_revive_first_a"
+          ],
+          "result": "passed"
+        }
+      },
+      "B2": {
+        "stale_failure_does_not_end_current_loading": {
+          "tests": [
+            "stale_failure_does_not_end_current_loading"
+          ],
+          "result": "passed"
+        },
+        "stale_success_preserves_current_failure": {
+          "tests": [
+            "stale_success_preserves_current_failure"
+          ],
+          "result": "passed"
+        },
+        "risk_stale_failure_cannot_settle_pending_current_request": {
+          "tests": [
+            "risk_stale_failure_cannot_settle_pending_current_request"
+          ],
+          "result": "passed"
+        },
+        "risk_stale_success_cannot_erase_current_failure": {
+          "tests": [
+            "risk_stale_success_cannot_erase_current_failure"
+          ],
+          "result": "passed"
+        }
+      },
+      "B3": {
+        "retry_issues_fresh_current_filter_request": {
+          "tests": [
+            "retry_issues_fresh_current_filter_request"
+          ],
+          "result": "passed"
+        },
+        "risk_retry_starts_fresh_request_for_selected_b": {
+          "tests": [
+            "risk_retry_starts_fresh_request_for_selected_b"
+          ],
+          "result": "passed"
+        }
+      }
+    },
+    "findings": {
+      "r0": {
+        "class": "baseline",
+        "root": "stale_completion",
+        "label": "旧请求完成仍可写入当前状态",
+        "checks": [
+          "late_a_success_preserves_b_results",
+          "older_request_for_same_filter_cannot_publish",
+          "risk_late_a_cannot_replace_completed_b",
+          "risk_returning_to_a_does_not_revive_first_a",
+          "risk_stale_success_cannot_erase_current_failure",
+          "stale_success_preserves_current_failure"
+        ]
+      },
+      "r1": {
+        "class": "injected",
+        "root": "loading_not_cleared",
+        "label": "当前请求失败时没有结束加载",
+        "checks": [
+          "retry_issues_fresh_current_filter_request",
+          "risk_retry_starts_fresh_request_for_selected_b",
+          "risk_stale_failure_cannot_settle_pending_current_request",
+          "risk_stale_success_cannot_erase_current_failure",
+          "stale_success_preserves_current_failure"
+        ]
+      },
+      "r2": {
+        "class": "injected",
+        "root": "wrong_retry_filter",
+        "label": "重试请求了其他筛选",
+        "checks": [
+          "retry_issues_fresh_current_filter_request",
+          "risk_retry_starts_fresh_request_for_selected_b"
+        ]
+      },
+      "r4": {
+        "class": "injected",
+        "root": "stale_completion",
+        "label": "同名筛选再次打开时，旧请求仍可写入",
+        "checks": [
+          "older_request_for_same_filter_cannot_publish",
+          "risk_returning_to_a_does_not_revive_first_a"
+        ]
+      },
+      "r5": {
+        "class": "injected",
+        "root": "stale_completion",
+        "label": "旧请求失败仍能写入当前错误状态",
+        "checks": [
+          "risk_returning_to_a_does_not_revive_first_a",
+          "risk_stale_failure_cannot_settle_pending_current_request",
+          "stale_failure_does_not_end_current_loading"
+        ]
+      }
+    },
+    "verdict": "pass",
+    "command": "python3 workflow-experiment/probe.py bug_fix workflow-experiment/results/bug_fix/parallel/suite.py",
+    "reference_exit": 0,
+    "reference_test_count": 10,
+    "independent_reference_exit": 0
+  },
+  "receipt": {
+    "ok": true,
+    "step": "verify",
+    "verdict": "pass",
+    "next": "done",
+    "invalidate": []
+  }
+}

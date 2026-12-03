@@ -1,0 +1,53 @@
+{
+  "candidate": {
+    "revision": "f4e2f2f1b873d45974bc90e42a71d21315a334a63b00b388a60ed5cd49a1eee4",
+    "fixture_ref": "r2"
+  },
+  "receipts": [
+    {
+      "ok": true,
+      "step": "implement",
+      "next": "verify",
+      "invalidate": []
+    },
+    {
+      "ok": true,
+      "step": "verify",
+      "inputs": [
+        "brief",
+        "plan_record",
+        "candidate"
+      ],
+      "output": "verification_record",
+      "tracks": [
+        {
+          "id": "execute_checks",
+          "when": "always",
+          "skill": "superpowers/verification-before-completion",
+          "returns": "验收 ID、被验版本、环境、命令、结果",
+          "invocation": {
+            "method": "read_skill_file",
+            "path": ".workflow-skills/superpowers/skills/verification-before-completion/SKILL.md",
+            "resource_dir": ".workflow-skills/superpowers/skills/verification-before-completion",
+            "sha256": "2befe7fc55bcadaa3d97dd9e8efeb633d2561c0ebe74c5a8b17c4d9e7e4520b3"
+          }
+        },
+        {
+          "id": "independent_review",
+          "when": "independent_risk",
+          "skill": "superpowers/subagent-driven-development",
+          "scope": "只借评审分工，检查同一版本并报告发现。",
+          "returns": "验收 ID、发现、依据、修订建议",
+          "invocation": {
+            "method": "read_skill_file",
+            "path": ".workflow-skills/superpowers/skills/subagent-driven-development/SKILL.md",
+            "resource_dir": ".workflow-skills/superpowers/skills/subagent-driven-development",
+            "sha256": "1baf70e307bde682c462513c86116333f1f066168c6710f45145bf5f0b00828d"
+          }
+        }
+      ],
+      "merge": "仅汇总同一候选版本的证据。冲突未复验前保留为未通过。",
+      "exit": "所有必验条件通过，阻塞发现已处理。"
+    }
+  ]
+}

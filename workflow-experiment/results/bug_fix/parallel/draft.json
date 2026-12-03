@@ -1,0 +1,69 @@
+{
+  "brief_revision": "synthetic-bug-fix-v1",
+  "tasks": [
+    {
+      "id": "T1",
+      "scope": "Translate the mapped checks into a standard-library Python runner using the fixture's real Transport and FilterView. Use explicit request IDs to choose when each request resolves or rejects.",
+      "depends_on": [],
+      "done": "Run python3 check_bug_fix.py from the receiver's isolated fixture directory against the baseline. Record the nonzero exit and B1 assertion showing that the late A payload replaced the B payload. Capture each check's outcome independently."
+    },
+    {
+      "id": "T2",
+      "scope": "In FilterView.select, check the completing request's identity against the latest issued request before the completion can update items, error, or loading. Keep retry on the select path so it issues a fresh request for the selected key and uses the same completion rules.",
+      "depends_on": [
+        "T1"
+      ],
+      "done": "Run the identical python3 check_bug_fix.py against the change and read the check outcomes and exit code. B1–B3 all pass, and the production diff is confined to enforcing ownership of completion state."
+    }
+  ],
+  "acceptance_mapping": [
+    {
+      "id": "B1",
+      "tasks": [
+        "T1",
+        "T2"
+      ],
+      "checks": [
+        {
+          "name": "late_a_success_preserves_b_results",
+          "procedure": "In check_bug_fix.py, create a fresh Transport and FilterView. Call select('A'), then select('B') with both requests pending. Resolve the B ID with ['B result'] and assert items is ['B result'], error is None, and loading is False. Resolve the A ID with ['A result'] and assert all three values remain as they were after B. Run python3 check_bug_fix.py. The baseline should fail on the final items assertion."
+        },
+        {
+          "name": "older_request_for_same_filter_cannot_publish",
+          "procedure": "In check_bug_fix.py, use a fresh Transport and FilterView. Select 'A', then 'B', then 'A' again, leaving the requests pending. Resolve the last A with ['new A'] and assert items is ['new A']. Resolve the first A with ['old A'] and then the B with ['old B'], asserting items is ['new A'] after each completion. Run python3 check_bug_fix.py."
+        }
+      ]
+    },
+    {
+      "id": "B2",
+      "tasks": [
+        "T1",
+        "T2"
+      ],
+      "checks": [
+        {
+          "name": "stale_failure_does_not_end_current_loading",
+          "procedure": "In check_bug_fix.py, create a fresh Transport and FilterView. Select 'A', then 'B'. Reject A with 'A failed' and assert items is [], error is None, and loading is True. Resolve B with ['B result'] and assert items is ['B result'], error is None, and loading is False. Run python3 check_bug_fix.py."
+        },
+        {
+          "name": "stale_success_preserves_current_failure",
+          "procedure": "In check_bug_fix.py, create a fresh Transport and FilterView. Select 'A', then 'B'. Reject B with 'B failed' and assert items is [], error is 'B failed', and loading is False. Resolve A with ['A result'] and assert items is still [], error is still 'B failed', and loading is still False. Run python3 check_bug_fix.py."
+        }
+      ]
+    },
+    {
+      "id": "B3",
+      "tasks": [
+        "T1",
+        "T2"
+      ],
+      "checks": [
+        {
+          "name": "retry_issues_fresh_current_filter_request",
+          "procedure": "In check_bug_fix.py, create a fresh Transport and FilterView. Select 'A', then 'B', keeping A pending. Reject B with 'B failed' and assert error is 'B failed' and loading is False. Call retry() and assert the returned ID differs from both earlier IDs, that its request in Transport.pending is for 'B', that error is None, and that loading is True. Resolve the retry ID with ['B retry result'] and assert items is ['B retry result'], error is None, and loading is False. Run python3 check_bug_fix.py."
+        }
+      ]
+    }
+  ],
+  "unresolved": []
+}

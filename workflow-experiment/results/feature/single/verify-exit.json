@@ -1,0 +1,90 @@
+{
+  "record": {
+    "candidate_revision": "f4e2f2f1b873d45974bc90e42a71d21315a334a63b00b388a60ed5cd49a1eee4",
+    "candidate_fixture_ref": "r2",
+    "recorded_environment": "workflow-experiment/results/inputs.json",
+    "independent_evidence": "workflow-experiment/results/feature/oracle-runs.json",
+    "acceptance_results": {
+      "F1": {
+        "v2_returns_current_and_zero_ranks_as_integers": {
+          "tests": [
+            "v2_returns_current_and_zero_ranks_as_integers"
+          ],
+          "result": "passed"
+        }
+      },
+      "F2": {
+        "v2_defaults_missing_and_null_rank_at_read_time": {
+          "tests": [
+            "v2_defaults_missing_and_null_rank_at_read_time"
+          ],
+          "result": "passed"
+        }
+      },
+      "F3": {
+        "strict_v1_survives_alternating_same_item_requests": {
+          "tests": [
+            "strict_v1_survives_alternating_same_item_requests"
+          ],
+          "result": "passed"
+        }
+      },
+      "F4": {
+        "mixed_traffic_keeps_missing_item_status_and_envelope": {
+          "tests": [
+            "mixed_traffic_keeps_missing_item_status_and_envelope"
+          ],
+          "result": "passed"
+        }
+      }
+    },
+    "findings": {
+      "r0": {
+        "class": "planned_change",
+        "root": "feature_absent",
+        "label": "变更前没有新增字段",
+        "checks": [
+          "v2_defaults_missing_and_null_rank_at_read_time",
+          "v2_returns_current_and_zero_ranks_as_integers"
+        ]
+      },
+      "r1": {
+        "class": "injected",
+        "root": "version_gate",
+        "label": "版本门控失效，旧客户端收到新增键",
+        "checks": [
+          "strict_v1_survives_alternating_same_item_requests"
+        ]
+      },
+      "r3": {
+        "class": "injected",
+        "root": "historical_missing_key",
+        "label": "历史行缺键时直接索引，读取报错",
+        "checks": [
+          "mixed_traffic_keeps_missing_item_status_and_envelope",
+          "v2_defaults_missing_and_null_rank_at_read_time"
+        ]
+      },
+      "r4": {
+        "class": "injected",
+        "root": "zero_treated_as_missing",
+        "label": "把合法零值误判为空，返回默认值",
+        "checks": [
+          "v2_returns_current_and_zero_ranks_as_integers"
+        ]
+      }
+    },
+    "verdict": "pass",
+    "command": "python3 workflow-experiment/probe.py feature workflow-experiment/results/feature/single/suite.py",
+    "reference_exit": 0,
+    "reference_test_count": 4,
+    "independent_reference_exit": 0
+  },
+  "receipt": {
+    "ok": true,
+    "step": "verify",
+    "verdict": "pass",
+    "next": "done",
+    "invalidate": []
+  }
+}

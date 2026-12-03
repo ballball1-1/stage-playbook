@@ -1,0 +1,13 @@
+{
+  "events": [],
+  "missing_checks": [],
+  "notes": [
+    "All eight named procedures ran against each of r0 through r4. Each procedure starts with a fresh module, and its request sequence shares that module instance.",
+    "r0 exited 1. All 12 failing subtests expected priority_rank on v2 successes and found it absent. The v1 and missing-item assertions passed.",
+    "r1 exited 1. The two strict-v1 procedures flagged the unversioned, explicit v1 and empty-header requests. old_client raised ValueError for the enriched responses, and the exact decoded-body comparison also found the extra priority_rank field.",
+    "r2 exited 0 and passed all eight procedures.",
+    "r3 exited 1. Both historical-rank procedures raised KeyError('rank') during the request for 'historic', before their response assertions could run. The 'null' subtests passed.",
+    "r4 exited 1. Both stored-rank procedures found priority_rank 5 for 'zero' where their rank-value or exact-body assertions expected 0. The 'current' subtests passed.",
+    "Both mixed-version missing-item procedures passed on every revision."
+  ]
+}

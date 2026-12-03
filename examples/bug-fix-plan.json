@@ -1,0 +1,11 @@
+{
+  "artifacts": {
+    "brief": {
+      "revision": "diagnosis-v1",
+      "reproduction": "切换从 A 到 B，让 A 在 B 之后完成",
+      "expected_behavior": "界面保留 B 的结果",
+      "acceptance": {"B1": "A 晚到时不覆盖 B"}
+    }
+  },
+  "risks": ["shared_boundary"]
+}

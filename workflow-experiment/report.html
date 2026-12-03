@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>单 Agent 与并行规划 · 两场对照实验</title>
+  <style>
+    :root { color-scheme: light; --ink:#172623; --muted:#4f615d; --paper:#f5f8f6; --line:#d2e1d9; --accent:#075f52; --soft:#e7f3ed }
+    * { box-sizing:border-box }
+    body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif }
+    main { max-width:1010px; margin:auto; padding:clamp(16px,4.6vw,54px) }
+    header { border-top:5px solid var(--accent); padding-top:clamp(14px,3vw,26px); margin-bottom:27px }
+    .meta { margin:0 0 8px; color:var(--accent); font-size:.88rem; font-weight:700 }
+    h1,h2,h3 { line-height:1.24 }
+    h1 { margin:0; font-size:clamp(1.7rem,4.5vw,2.8rem); letter-spacing:-.025em }
+    h2 { margin:0 0 14px; font-size:1.38rem }
+    h3 { margin:0 0 7px; font-size:1.08rem }
+    p,ul { margin:.45em 0 .8em }
+    ul { padding-left:1.4em }
+    li+li { margin-top:.36em }
+    header .lead { color:var(--muted); max-width:44em; margin-top:13px; font-size:1.08rem }
+    .metrics { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:22px }
+    .metric { background:var(--soft); padding:12px 15px; border-radius:10px }
+    .metric b { display:block; color:var(--accent); font-size:clamp(1.22rem,3vw,1.8rem); line-height:1.4 }
+    .metric span { color:var(--muted); font-size:.86rem }
+    section { background:white; border:1px solid var(--line); border-radius:13px; margin:16px 0; padding:clamp(15px,2.8vw,25px) }
+    .scroll { overflow:auto; border:1px solid var(--line); border-radius:9px }
+    table { width:100%; min-width:660px; border-collapse:collapse; font-variant-numeric:tabular-nums }
+    th,td { text-align:left; border-bottom:1px solid var(--line); padding:9px 11px }
+    thead th { background:var(--soft); color:var(--accent); white-space:nowrap; font-size:.84rem }
+    tbody tr:last-child > * { border-bottom:0 }
+    .note,footer { font-size:.89rem; color:var(--muted) }
+    .columns { display:grid; grid-template-columns:1fr 1fr; gap:20px }
+    a { color:var(--accent); text-underline-offset:.2em }
+    a:focus-visible,summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px }
+    details { border-top:1px solid var(--line); padding:10px 0 4px }
+    summary { color:var(--accent); font-weight:700; cursor:pointer }
+    code,pre { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.89em }
+    pre { background:var(--soft); padding:12px; border-radius:8px; overflow:auto }
+    footer { margin-top:17px }
+    @media (max-width:620px) {
+      .columns { grid-template-columns:1fr; gap:8px }
+      .metrics { gap:7px }
+      .metric { padding:9px 8px }
+      .metric span { font-size:.77rem }
+    }
+    @media print { body,section { background:white } main { max-width:none; padding:0 } section { break-inside:avoid } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="meta">研发流程对照 · 合成场景实测</p>
+    <h1>单 Agent 与并行规划</h1>
+    <p class="lead">两场实验里，两组各自检出了相同的 3 个独立根因，4 次实际交接均无需澄清或退回。并行组覆盖了更多检查步骤，定稿用时分别多约 7 秒和 9 秒。</p>
+    <div class="metrics">
+      <div class="metric"><b>+7 / +9 秒</b><span>并行定稿耗时差</span></div>
+      <div class="metric"><b>0 / 0</b><span>两场净新增根因</span></div>
+      <div class="metric"><b>0 / 4</b><span>发生返工的交接</span></div>
+    </div>
+  </header>
+
+  <section aria-labelledby="results">
+    <h2 id="results">四组实测</h2>
+    <div class="scroll" role="region" aria-label="四组结果，可横向滚动" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">场景</th><th scope="col">规划方式</th><th scope="col">定稿墙钟</th>
+          <th scope="col">执行检查</th><th scope="col">证实根因</th><th scope="col">澄清 / 退回</th>
+        </tr></thead>
+        <tbody>
+          <tr><th scope="row">API 加字段</th><td>单 Agent</td><td>48 秒</td><td>4</td><td>3 · 注入 3</td><td>0 / 0</td></tr>
+          <tr><th scope="row">API 加字段</th><td>并行</td><td>55 秒</td><td>8</td><td>3 · 注入 3</td><td>0 / 0</td></tr>
+          <tr><th scope="row">筛选竞态修复</th><td>单 Agent</td><td>43 秒</td><td>5</td><td>3 · 基线已知 1、仅注入 2</td><td>0 / 0</td></tr>
+          <tr><th scope="row">筛选竞态修复</th><td>并行</td><td>52 秒</td><td>10</td><td>3 · 基线已知 1、仅注入 2</td><td>0 / 0</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">两场均为并行独有 0、单线独有 0、净新增 0。净新增取两组去重后问题数之差。检查数按实际运行的 unittest 方法计。同一根因可以触发多项检查。四组参考候选均通过，playbook 验证出口均为 <code>done</code>。<a href="results/summary.json">机器可读结果</a></p>
+  </section>
+
+  <section aria-labelledby="findings">
+    <h2 id="findings">受控版本与检出的根因</h2>
+    <div class="columns">
+      <div>
+        <h3>Feature · 同服 API 兼容</h3>
+        <p>同一个进程内服务接受 v2、显式 v1 和无版本请求。v2 增加整数 <code>priority_rank</code>，缺键或空值时返回 5。</p>
+        <ul>
+          <li><code>r1</code> 向 v1 泄漏新字段，违反旧客户端的严格响应合约。</li>
+          <li><code>r3</code> 读取缺键的历史行触发 <code>KeyError</code>。</li>
+          <li><code>r4</code> 把合法零值误判为空，返回 5。</li>
+        </ul>
+        <p class="note">参考 <code>r2</code> 通过同样的检查。<code>r0</code> 尚无新增字段，作为预期变更的对照，不计入问题。<a href="inputs/feature.json">需求</a> · <a href="inputs/feature.py">基线</a></p>
+      </div>
+      <div>
+        <h3>Bug fix · 快速切换筛选</h3>
+        <p>用可控传输层先发 A、再发 B，指定 B 先完成、A 后完成。用同一传输层验证失败、重试和 A→B→A。</p>
+        <ul>
+          <li><code>r0</code> 晚到的 A 覆盖 B。注入的同键竞态 <code>r4</code> 和旧失败覆盖错误状态 <code>r5</code> 一并归入请求完成归属问题。</li>
+          <li><code>r1</code> 当前请求失败后仍显示加载中。</li>
+          <li><code>r2</code> 重试请求使用了错误的筛选键。</li>
+        </ul>
+        <p class="note">参考 <code>r3</code> 通过同样的检查。<code>r0</code> 是已知的合成基线缺陷。<a href="inputs/bug_fix.json">需求</a> · <a href="inputs/bug_fix.py">基线</a> · <a href="results/bug_fix/reference.diff">参考修复差异</a></p>
+      </div>
+    </div>
+    <p>计数以接手者的检查在共同问题版本上失败、在同场参考版本上通过，并由独立对照检查复验为准。注入版本衡量检查能否检出指定问题。<a href="oracle/catalog.json">版本和根因映射</a></p>
+  </section>
+
+  <section aria-labelledby="method">
+    <h2 id="method">输入、交接与计时</h2>
+    <ul>
+      <li>每场两组共用冻结的 Python 基线、需求、版本矩阵和工具。六位规划 Agent、四位接手 Agent 均请求使用 <code>gpt-6.2-sol</code>、<code>medium</code>。各角色在新上下文中运行，共享工作区内按读取范围隔离。</li>
+      <li>单线由一位 Agent 独立写实现顺序和验收。并行两位 Agent 独立写实现计划和风险检查。主 Agent 按验收 ID 合并两份结果，保留检查与来源，不补写检查，然后通过 Ruby 阶段校验冻结为一份计划。</li>
+      <li>两组使用同一套 Addy 任务拆解与可复现检查、Superpowers 独立验收与先运行再下结论的方法。主 Agent 负责派发、根据 Skill 执行分工和合并结果。Ruby CLI 按风险筛选分工、解析绑定和校验阶段，保留回执。<a href="inputs/methods.md">方法资料</a> · <a href="results/inputs.json">冻结输入指纹</a></li>
+      <li>每组由一位新接手者按冻结计划转写测试并验收共同候选。实际发出的澄清请求和退回是返工指标，四组事件记录均为空。接手者按协议将计划中的脚本名转成运行器所需的 <code>suite.py</code>。竞态并行组记录了源码差异检查超出黑盒范围，主 Agent 单独核对了参考差异。</li>
+      <li>计时从本组首个规划 Agent 的实际派发起，到合并并完成阶段校验后的 <code>plan.json</code> 冻结止。原实验用派发记录和冻结文件修改时间恢复墙钟，公开记录以本组首个派发为零点保存偏移。正文报至整秒。计时包含调度、模型运行、并行组约 7 秒的两次派发间隔、文件轮询和合并校验。冻结监听以约 0.1 秒轮询。这是从派发到计划冻结的端到端用时。接手验收和研发变更的完整周期未计入。四组的 <code>wall-clock.json</code> 可用于重算时差。</li>
+    </ul>
+    <details>
+      <summary>固定 Skill 版本与派发顺序</summary>
+      <p>Addy checkout <code>e997ac5b9a74eab332d5e9793bb38a38c8cfdd74</code><br>
+      Superpowers checkout <code>22f0b463e7a5e579904dd6211a520321035526f7</code></p>
+      <p>Feature 先派单线，再派并行拆解和风险。Bug fix 先派并行拆解和风险，再派单线。同场两组存在运行重叠。两组均无待解决的计划问题。</p>
+    </details>
+  </section>
+
+  <section aria-labelledby="replay">
+    <h2 id="replay">复跑与公开证据</h2>
+    <p>在项目根目录运行以下命令。审计会重跑四组接手测试和两套独立对照测试，核对冻结计划、各版本的退出码与失败检查、输入指纹及验证回执。安装固定 Skill 后，可追加 <code>--check-skills</code> 核对入口回执和 Skill 指纹。</p>
+    <pre><code>ruby scripts/workflow_stage.rb validate
+python3 -B workflow-experiment/audit.py</code></pre>
+    <p>公开版回溯路径相对化，计时只保留相对偏移。原始单调时钟诊断值和宿主日志未发布。输入指纹表区分公开复跑文件和改写前的指纹。</p>
+    <details>
+      <summary>API 加字段 · 单线与并行证据</summary>
+      <ul>
+        <li>单线 · <a href="results/feature/single/plan.json">冻结计划</a> · <a href="results/feature/single/wall-clock.json">计时</a> · <a href="results/feature/single/receiver.json">接手记录</a> · <a href="results/feature/single/receiver-runs.json">脱敏运行输出</a> · <a href="results/feature/single/verify-exit.json">验证出口</a></li>
+        <li>并行 · <a href="results/feature/parallel/plan.json">冻结计划</a> · <a href="results/feature/parallel/wall-clock.json">计时</a> · <a href="results/feature/parallel/receiver.json">接手记录</a> · <a href="results/feature/parallel/receiver-runs.json">脱敏运行输出</a> · <a href="results/feature/parallel/verify-exit.json">验证出口</a></li>
+      </ul>
+    </details>
+    <details>
+      <summary>筛选竞态 · 单线与并行证据</summary>
+      <ul>
+        <li>单线 · <a href="results/bug_fix/single/plan.json">冻结计划</a> · <a href="results/bug_fix/single/wall-clock.json">计时</a> · <a href="results/bug_fix/single/receiver.json">接手记录</a> · <a href="results/bug_fix/single/receiver-runs.json">脱敏运行输出</a> · <a href="results/bug_fix/single/verify-exit.json">验证出口</a></li>
+        <li>并行 · <a href="results/bug_fix/parallel/plan.json">冻结计划</a> · <a href="results/bug_fix/parallel/wall-clock.json">计时</a> · <a href="results/bug_fix/parallel/receiver.json">接手记录</a> · <a href="results/bug_fix/parallel/receiver-runs.json">脱敏运行输出</a> · <a href="results/bug_fix/parallel/verify-exit.json">验证出口</a></li>
+      </ul>
+    </details>
+  </section>
+
+  <section aria-labelledby="limits">
+    <h2 id="limits">局限</h2>
+    <p>每个场景每组只跑了一次，且范围较小。框架本身的派发开销、可能的排队和同场运行重叠都会影响耗时。两个程序分别模拟 API 边界和异步回调，实验结果适用于这些基线与注入版本。接手者实际做了验收，共同修复由实验预置，因此返工指标仅覆盖验收交接。复跑命令复验结果，重测定稿耗时需要重新派发规划。</p>
+  </section>
+  <footer><a href="../README.md">项目 README</a></footer>
+</main>
+</body>
+</html>
