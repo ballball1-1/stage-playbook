@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Print tool versions
+        run: |
+          ruby --version
+          python3 --version
+          git --version
+
+      - name: Check shell script syntax
+        run: sh -n scripts/fetch-skills.sh
+
+      - name: Validate config and run offline audit without Skill checkouts
+        run: |
+          ./scripts/workflow_stage.rb validate
+          python3 -B workflow-experiment/audit.py
+
+      - name: Fetch pinned upstream Skills over HTTPS
+        run: ./scripts/fetch-skills.sh
+
+      - name: Verify read-only Skill checkout preflight
+        run: ./scripts/fetch-skills.sh --check
+
+      - name: Validate Skill bindings
+        run: ./scripts/workflow_stage.rb validate-skills
+
+      - name: Run workflow integration checks
+        run: python3 -B scripts/check-workflow.py
+
+      - name: Run historical experiment audit with Skill verification
+        run: python3 -B workflow-experiment/audit.py --check-skills

@@ -33,3 +33,21 @@
 - `python3 -B workflow-experiment/audit.py --check-skills` 通过。沿用冻结配置、候选、接手记录和汇总。复跑清单只更新当前 CLI 指纹。
 - 方法试跑选用现有合成 API。给 `feature verify` 输入候选 `r2` 和 `compatibility`，从同一次独立评审的 `methods` 读取原始 Skill。按非 Git 候选的方式比对 `r0` 和 `r2`，发现版本门控只给 v2 加字段。严格旧客户端在 [feature.py](workflow-experiment/inputs/feature.py#L21) 检查响应键集合，现有 [契约测试](workflow-experiment/oracle/feature_suite.py#L17) 直接通过接口调用它。安全假设是无版本头和显式 v1 的调用仍返回原键集合。
 - 对照历史指纹后，把各版本源码及现有契约测试放入临时目录，以 `python3 -B -m unittest -v suite.Contract.test_old_contract` 分别运行。基线 `r0` 和参考候选 `r2` 各通过 1 项，退出码为 0。门控失效的对照 `r1` 退出码为 1，严格客户端对含 `priority_rank: 3` 的 HTTP 200 响应抛出 `ValueError`。此次取证范围是样例的进程内旧客户端契约。已提交版本的 reader 执行、真实服务的下游和独立评审派发未覆盖。
+
+## CLI 快照留档、未提交候选校验与 `bug_fix` 全流程实测
+
+- 为 [workflow_stage.rb](scripts/workflow_stage.rb) 新增可选的 `--record-dir DIR`、`candidate-manifest`、`--verify-candidate`（配 `--base-dir DIR`）以及 `verification_record` 可选 `executor`、`candidate_file_sha256`、`reviews` 校验。不传新参数或可选字段时，原有标准输入/输出与错误契约保持不变。[check-workflow.py](scripts/check-workflow.py) 已扩展覆盖上述能力、回退顺序编号、失败留档、磁盘篡改检测及旧评审指纹拒绝。
+- [workflow-experiment/results/inputs.json](workflow-experiment/results/inputs.json) 同步更新了当前 `scripts/workflow_stage.rb` 指纹，冻结的历史配置、候选与汇总未改动；`python3 -B workflow-experiment/audit.py` 与 `--check-skills` 均通过。
+- 以真实边界缺陷（[fetch-skills.sh](scripts/fetch-skills.sh) 旧无参模式和 `--local-from` 复核模式在 `.git/index` 损坏时因 `&& "$check_only"` 门控而抑制 `set -e` 并误报退出码 0）按 `bug_fix` 四阶段（`diagnose → plan → fix → verify`）完成实测，全程使用 `--record-dir`、`candidate-manifest`、`--verify-candidate` 与 `verification_record.reviews`，四阶段实测证据保存在已被 Git 忽略的 `.workflow-skills/bugfix-evidence/` 目录。
+- `diagnose` 阶段触发 `unclear_call_chain`（`pstack/how`）与 `unclear_decision_history`（`pstack/why`）并派发只读调查：前者确认了 POSIX `set -e` 抑制路径与全仓调用面，后者从 `b241f16` 评审记录证实 `&& "$check_only"` 仅是当时的功能范围护栏而非旧模式行为依赖。`fix` 阶段先在 [check-workflow.py](scripts/check-workflow.py) 中写入回归测试观察 RED 失败，再移除 `scripts/fetch-skills.sh:40` 的 `&& "$check_only"` 门控，复跑 GREEN 通过。`verify` 阶段由独立只读子代理执行 `independent_review` 与 `pstack/blast-radius` 核对基线与候选（含只读 `.git` 权限测试），无阻塞发现，最终 `verdict: pass`。
+
+## 已提交版本 `blast-radius/scripts/impact.py` 实跑与轻量 CI
+
+- 在当前环境（Python 3.9.6、Git 2.54.0）下对三个真实已提交区间实际运行 `.workflow-skills/pstack-claude/plugins/pstack/skills/blast-radius/scripts/impact.py`，均返回退出码 0 且 `omissions` 为空：
+  - `60b668b..8f7a629` 与 `60b668b..b241f16`：均检出 13 个变更文件，对 Python 文件（`scripts/check-workflow.py`、`workflow-experiment/audit.py`、`workflow-experiment/session.py`）通过 AST 准确提取了变更函数符号，并匹配出 8 处 `head_references`（四组 `suite.py` 与 `verify-exit.json`）。
+  - `8f7a629..b241f16`：检出 2 个变更文件（`README.md`、`scripts/fetch-skills.sh`）与 2 处 `head_references`（`VERIFICATION.md` 命中 `fetch-skills.sh` 的前 3 行，以及 `workflow-experiment/report.html` 命中 `README.md`）。
+- 实跑确认的客观局限：
+  1. 符号提取仅内置 Python AST 与面向 `function`/`class`/`interface`/`const`/`func`/`fn` 的正则，对 Ruby（`scripts/workflow_stage.rb`）和 POSIX shell（`scripts/fetch-skills.sh`）返回空符号列表，仅退化为文件名匹配与行区间预览。
+  2. 只索引字面文件名/符号引用，无法自动发现通过目录布局间接消费 `.workflow-skills/` 的文件（如 `workflow-stage-config.yaml` 与 `workflow-experiment/audit.py`），且每文件最多保留 3 条命中、总计最多 60 个引用路径。
+  3. 仅读取已提交 Git 对象（`git ls-tree` / `git cat-file`），不适用于未提交工作树变更。
+- 新增轻量 Linux CI 工作流 [.github/workflows/ci.yml](.github/workflows/ci.yml)，按序覆盖：`sh -n scripts/fetch-skills.sh` → 无依赖环境 `./scripts/workflow_stage.rb validate` 与 `python3 -B workflow-experiment/audit.py` → 远程 HTTPS `./scripts/fetch-skills.sh` → `./scripts/fetch-skills.sh --check` → `./scripts/workflow_stage.rb validate-skills` → `python3 -B scripts/check-workflow.py` → `python3 -B workflow-experiment/audit.py --check-skills`。本地已校验 YAML 语法、在无 `.workflow-skills/` 的临时目录验证离线步骤，并在当前工作树通过其余本地步骤；尚未在 GitHub Actions 的 `ubuntu-latest`（`dash` + 远端 HTTPS）上实际触发远端运行。
