@@ -38,6 +38,8 @@ CLI 检查结构、必填字段和关联版本，按风险筛选分工，并根�
 
 获取脚本按提交抓取，在被 Git 忽略的 `.workflow-skills/` 下检出整个上游树。保留目录结构可解析 Skill 的相对引用。再次执行时会核对已存在的 checkout 是否干净且处于指定提交。已有本地副本时也可执行 `./scripts/fetch-skills.sh --local-from CHECKOUT_ROOT`，其中该目录下有 `addyosmani-agent-skills`、`superpowers`、`mattpocock-skills` 和 `pstack-claude` 四个 Git 仓库。各套 Skill 的版权及许可沿用各自固定提交中的 `LICENSE`，checkout 和 Skill 原文由使用者本地获取。
 
+已安装依赖时，可用 `./scripts/fetch-skills.sh --check` 做只读预检。四套 checkout 都干净且处于固定提交时，命令逐行输出仓库名和提交 SHA，退出码为 0。遇到 checkout 缺失、提交不符、工作树有改动或 Git 无法检查状态时，命令报告首个问题并返回非零退出码。`--check` 可独立运行，无需网络或本地安装源。
+
 ### pstack 条件分工
 
 | 路线阶段 | 风险标签 | 选中的 Skill |

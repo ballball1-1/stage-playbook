@@ -1,18 +1,27 @@
 #!/bin/sh
 set -eu
 
+check_only=false
+local_source=
 case "$#" in
-    0) local_source= ;;
+    0) ;;
+    1)
+        [ "$1" = "--check" ] || { echo "usage: fetch-skills.sh [--check | --local-from CHECKOUT_ROOT]" >&2; exit 2; }
+        check_only=true
+        export GIT_OPTIONAL_LOCKS=0
+        ;;
     2)
-        [ "$1" = "--local-from" ] || { echo "usage: fetch-skills.sh [--local-from CHECKOUT_ROOT]" >&2; exit 2; }
+        [ "$1" = "--local-from" ] || { echo "usage: fetch-skills.sh [--check | --local-from CHECKOUT_ROOT]" >&2; exit 2; }
         local_source=$(cd -- "$2" && pwd -P)
         ;;
-    *) echo "usage: fetch-skills.sh [--local-from CHECKOUT_ROOT]" >&2; exit 2 ;;
+    *) echo "usage: fetch-skills.sh [--check | --local-from CHECKOUT_ROOT]" >&2; exit 2 ;;
 esac
 
 project=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 deps="$project/.workflow-skills"
-mkdir -p "$deps"
+if ! "$check_only"; then
+    mkdir -p "$deps"
+fi
 
 install_skill_repo() (
     name=$1
@@ -26,10 +35,20 @@ install_skill_repo() (
 
     if [ -d "$destination/.git" ]; then
         actual=$(git -C "$destination" rev-parse HEAD)
-        if [ "$actual" != "$commit" ] || [ -n "$(git -C "$destination" status --porcelain)" ]; then
+        status=
+        if [ "$actual" = "$commit" ]; then
+            if ! status=$(git -C "$destination" status --porcelain) && "$check_only"; then
+                printf '%s: could not check checkout status at %s\n' "$name" "$destination" >&2
+                exit 1
+            fi
+        fi
+        if [ "$actual" != "$commit" ] || [ -n "$status" ]; then
             printf '%s: expected a clean checkout at %s\n' "$name" "$commit" >&2
             exit 1
         fi
+    elif "$check_only"; then
+        printf '%s: missing checkout at %s\n' "$name" "$destination" >&2
+        exit 1
     else
         mkdir "$destination"
         trap 'rm -rf -- "$destination"' EXIT
