@@ -8,9 +8,22 @@
 ./scripts/workflow_stage.rb enter feature plan < examples/feature-plan.json
 ```
 
-两条命令都从标准输入读入 `{"artifacts": {...}, "risks": [...]}`。风险由主 Agent 根据变更填写。与 [YAML](workflow-stage-config.yaml) 中本路线的 `independent_risk` 标签相交时启用附加分工。`tracks` 给出选中的方法、返回约定和分工范围。常用绑定取自 YAML，输入 JSON 中可附带 `skill_bindings` 作单次覆盖。两处相对路径都以 YAML 所在目录为准，也支持本机绝对路径覆盖。输出中的已解析路径只供当次执行使用。
+两条命令都从标准输入读入 `{"artifacts": {...}, "risks": [...]}`。风险由主 Agent 根据变更填写。每条分工的 `when: always` 始终选中。其他 `when` 值查找 [YAML](workflow-stage-config.yaml) 中本路线的 `triggers` 同名项，并在请求风险与该项标签相交时选中。`validate` 检查每条路线可达步骤引用的条件，发现缺失、未使用或无效声明会报错。`tracks` 给出选中的方法、返回约定和分工范围。常用绑定取自 YAML，输入 JSON 中可附带 `skill_bindings` 作单次覆盖。两处相对路径都以 YAML 所在目录为准，也支持本机绝对路径覆盖。输出中的已解析路径只供当次执行使用。
 
-主 Agent 读取每条分工的原始 Skill 文件，从 `resource_dir` 解析相对资源。结合 `scope`（若提供）、`returns`、`merge` 和 `exit` 执行适用部分，将结果汇成一个当前阶段产物。实际如何使用代理由运行环境和主 Agent 决定。
+主 Agent 读取每条分工的原始 Skill 文件，从 `resource_dir` 解析相对资源，包含分工可选字段 `resources` 中列出的配套文件。设计阶段的两个配套 Skill 由主 Agent 直接读取。分工可声明 `methods`，每项以相同规则匹配自己的 `when`。匹配的方法会选中所属分工，即使分工的 `when` 未命中。入口只返回匹配的方法，其 `invocation` 和资源相对于各自的 Skill。主 Agent 把这些方法纳入同一次分工。结合 `scope`（若提供）、`returns`、`merge` 和 `exit` 执行适用部分，将结果汇成一个当前阶段产物。实际如何使用代理由运行环境和主 Agent 决定。
+
+初始设计或诊断阶段可用 `{"artifacts": {}}` 进入。回退到设计或诊断时可用相同入口。以下例子会分别返回默认分工和相应的 pstack 分工。
+
+```sh
+printf '%s\n' '{"artifacts":{},"risks":["design_alternatives"]}' |
+  ./scripts/workflow_stage.rb enter feature design
+printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_history"]}' |
+  ./scripts/workflow_stage.rb enter bug_fix diagnose
+```
+
+主 Agent 从每路的 `platform_resources` 选择当前平台对应的相对路径并读取映射，只应用与当前范围相符的工具用法。诊断查询保持只读，并限于已授权的代码、提交、PR 或决策记录。设计比较在派发经过授权且工具可用时可独立展开，否则可顺序应用同一量表，并在报告中注明。主 Agent 将各路证据汇入原 `brief`。计划和验证原有的 `independent_risk` 规则继续适用。
+
+两条路线进入 `verify` 时，若改动涉及调用方、公共契约、兼容性或共享边界，分别使用 `affected_callers`、`public_contract`、`compatibility` 或 `shared_boundary`。入口在现有 `independent_review` 的 `methods` 内返回 `pstack/blast-radius`。在这一次评审内追踪受影响的消费者，并用真实调用或最小回归测试检验候选版本的安全假设。已提交的候选可运行该方法相对目录下的 `scripts/impact.py BASE HEAD` 获取线索。未提交的候选直接用差异和源码搜索。主 Agent 将代码位置、测试命令、结果和未证实风险写入同一版本的 `verification_record`。风险标签只影响阶段入口，验收结论仍按既有路由处理。
 
 ## 完成阶段
 

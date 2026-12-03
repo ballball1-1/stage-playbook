@@ -46,3 +46,5 @@ install_skill_repo() (
 
 install_skill_repo addyosmani-agent-skills https://github.com/addyosmani/agent-skills.git e997ac5b9a74eab332d5e9793bb38a38c8cfdd74
 install_skill_repo superpowers https://github.com/obra/superpowers.git 22f0b463e7a5e579904dd6211a520321035526f7
+install_skill_repo mattpocock-skills https://github.com/mattpocock/skills.git fe3b143d813e0d9f0b22531e4e4c5f239745d643
+install_skill_repo pstack-claude https://github.com/michael-denyer/pstack-claude.git 659af623a39f8265119e79eff784bf9338f39d58

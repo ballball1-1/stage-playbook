@@ -5,10 +5,82 @@ skill_bindings:
   # https://github.com/addyosmani/agent-skills.git @ e997ac5b9a74eab332d5e9793bb38a38c8cfdd74
   addyosmani/planning-and-task-breakdown: ".workflow-skills/addyosmani-agent-skills/skills/planning-and-task-breakdown/SKILL.md"
   addyosmani/test-driven-development: ".workflow-skills/addyosmani-agent-skills/skills/test-driven-development/SKILL.md"
+  addyosmani/incremental-implementation: ".workflow-skills/addyosmani-agent-skills/skills/incremental-implementation/SKILL.md"
   # https://github.com/obra/superpowers.git @ 22f0b463e7a5e579904dd6211a520321035526f7
   superpowers/verification-before-completion: ".workflow-skills/superpowers/skills/verification-before-completion/SKILL.md"
   superpowers/subagent-driven-development: ".workflow-skills/superpowers/skills/subagent-driven-development/SKILL.md"
+  superpowers/systematic-debugging: ".workflow-skills/superpowers/skills/systematic-debugging/SKILL.md"
+  superpowers/test-driven-development: ".workflow-skills/superpowers/skills/test-driven-development/SKILL.md"
+  # https://github.com/mattpocock/skills.git @ fe3b143d813e0d9f0b22531e4e4c5f239745d643
+  mattpocock/grill-with-docs: ".workflow-skills/mattpocock-skills/skills/engineering/grill-with-docs/SKILL.md"
+  # https://github.com/michael-denyer/pstack-claude.git @ 659af623a39f8265119e79eff784bf9338f39d58
+  pstack/arena: ".workflow-skills/pstack-claude/plugins/pstack/skills/arena/SKILL.md"
+  pstack/how: ".workflow-skills/pstack-claude/plugins/pstack/skills/how/SKILL.md"
+  pstack/why: ".workflow-skills/pstack-claude/plugins/pstack/skills/why/SKILL.md"
+  pstack/blast-radius: ".workflow-skills/pstack-claude/plugins/pstack/skills/blast-radius/SKILL.md"
 stages:
+  design:
+    inputs: []
+    owner: lead
+    tracks:
+      - id: clarify_design
+        when: always
+        skill: mattpocock/grill-with-docs
+        resources: ["../../productivity/grilling/SKILL.md", "../domain-modeling/SKILL.md"]
+        scope: "从 resource_dir 读取两项同仓方法，借用访谈和领域建模来澄清术语、边界行为与取舍。仅整理设计证据；词汇表、ADR、票据和代码改动不属于此分工。"
+        returns: "已确认术语、行为示例、取舍和待决问题"
+      - id: compare_design_alternatives
+        when: design_alternatives
+        skill: pstack/arena
+        platform_resources:
+          codex: "../poteto-mode/references/codex-tools.md"
+          copilot: "../poteto-mode/references/copilot-tools.md"
+          muse: "../poteto-mode/references/muse-tools.md"
+          antigravity: "../poteto-mode/references/agy-tools.md"
+        resources:
+          - "../principle-separate-before-serializing-shared-state/SKILL.md"
+          - "../principle-laziness-protocol/SKILL.md"
+          - "../principle-redesign-from-first-principles/SKILL.md"
+          - "../principle-prove-it-works/SKILL.md"
+        scope: "至少有两个需要比较的可行设计时，用同一需求和量表逐项比较，记录可取部分和淘汰依据。只产出设计建议。按需读取适用平台映射，经授权才派发。顺序比较须如实注明。禁用 poteto-mode 自动路由、插件流程和实现操作。"
+        returns: "候选、逐项评分及证据、推荐与取舍、评审方式"
+    merge: "主 Agent 汇总术语、边界和适用的方案比较证据，将设计决策及验收条件写入一份 brief。"
+    output: brief
+    required_fields: [revision, scope, design_decision, acceptance]
+    exit: "范围、设计决定和验收行为明确，影响验收的疑问已经解决。"
+  diagnose:
+    inputs: []
+    owner: lead
+    tracks:
+      - id: investigate_root_cause
+        when: always
+        skill: superpowers/systematic-debugging
+        scope: "应用调查、对照和假设验证，止于可复现步骤及证据支持的根因。修复留给 fix。"
+        returns: "环境、复现步骤、观察与预期、根因及支持证据"
+      - id: trace_call_chain
+        when: unclear_call_chain
+        skill: pstack/how
+        platform_resources:
+          codex: "../poteto-mode/references/codex-tools.md"
+          copilot: "../poteto-mode/references/copilot-tools.md"
+          muse: "../poteto-mode/references/muse-tools.md"
+          antigravity: "../poteto-mode/references/agy-tools.md"
+        scope: "只读追踪相关入口、调用和状态转移，用文件、符号和可观察行为给出证据。按适用平台映射使用已授权工具。禁止 poteto-mode 自动路由和修复。"
+        returns: "调用链、代码位置、观测结果和未确认的环节"
+      - id: trace_decision_history
+        when: unclear_decision_history
+        skill: pstack/why
+        platform_resources:
+          codex: "../poteto-mode/references/codex-tools.md"
+          copilot: "../poteto-mode/references/copilot-tools.md"
+          muse: "../poteto-mode/references/muse-tools.md"
+          antigravity: "../poteto-mode/references/agy-tools.md"
+        scope: "只读查询已获授权的提交、PR、ADR 等记录，追索引入与变更时的依据。按适用平台映射选择工具，区分原始记录、推断和缺失证据。禁止 poteto-mode 自动路由和修复。"
+        returns: "决策时间线、可追溯引用、取舍与未解问题"
+    merge: "主 Agent 在 brief 中保留复现、预期行为和验收条件，并汇总适用的根因、调用链及决策记录证据。"
+    output: brief
+    required_fields: [revision, reproduction, expected_behavior, acceptance]
+    exit: "缺陷可复现，证据支持根因，预期行为可检查。"
   plan:
     inputs: [brief]
     owner: lead
@@ -25,6 +97,32 @@ stages:
     output: plan_record
     required_fields: [brief_revision, tasks, acceptance_mapping, unresolved]
     exit: "每条必验条件都有实现任务和验证方法，且无阻塞未决项。"
+  implement:
+    inputs: [plan_record]
+    owner: lead
+    tracks:
+      - id: implement_slices
+        when: always
+        skill: addyosmani/incremental-implementation
+        scope: "沿既定计划交付可独立验证的薄切片，每片运行对应检查，保持变更在验收范围内。"
+        returns: "切片对应的任务和验收 ID、变更、检查命令及结果、候选版本"
+    merge: "主 Agent 汇总各切片的证据，提交一个待验候选版本。"
+    output: candidate
+    required_fields: [revision]
+    exit: "计划内切片和检查完成，候选版本明确。"
+  fix:
+    inputs: [plan_record]
+    owner: lead
+    tracks:
+      - id: fix_with_regression_test
+        when: always
+        skill: superpowers/test-driven-development
+        scope: "依据已诊断的根因和既定计划写或选取回归测试，先观测预期失败，再做最小修复并复验。"
+        returns: "能区分旧行为的失败测试、最小修复、复验命令及结果、候选版本"
+    merge: "主 Agent 将失败与通过证据对照到同一缺陷，提交一个待验候选版本。"
+    output: candidate
+    required_fields: [revision]
+    exit: "原缺陷测试曾因预期原因失败，已在候选版本通过，相关回归复验完成。"
   verify:
     inputs: [brief, plan_record, candidate]
     owner: lead
@@ -36,9 +134,15 @@ stages:
       - id: independent_review
         when: independent_risk
         skill: superpowers/subagent-driven-development
-        scope: "只借评审分工，检查同一版本并报告发现。"
-        returns: "验收 ID、发现、依据、修订建议"
-    merge: "仅汇总同一候选版本的证据。冲突未复验前保留为未通过。"
+        scope: "只借评审分工，检查同一版本并报告发现。在同一次评审内应用选中的取证方法。"
+        returns: "验收 ID、发现、依据、修订建议，以及适用的影响范围证据"
+        methods:
+          - when: impact_boundary
+            skill: pstack/blast-radius
+            resources: ["scripts/impact.py"]
+            scope: "仅针对调用方、公共契约、兼容性或共享边界取证。对已提交版本可用相对 reader 生成线索；未提交版本直接读差异、搜索调用方和契约。以最小真实调用或回归检查验证安全假设，涉及变化或移除的行为时对照基线。沿用本次独立评审，不另派评审。"
+            returns: "候选版本、受影响消费者及代码位置、安全假设、检查命令及结果、未证实风险"
+    merge: "主 Agent 将影响范围证据汇入同一候选版本的 verification_record。冲突未复验前保留为未通过。"
     output: verification_record
     required_fields: [candidate_revision, acceptance_results, findings, verdict]
     exit: "所有必验条件通过，阻塞发现已处理。"
@@ -47,12 +151,11 @@ stages:
 playbooks:
   feature:
     steps: [design, plan, implement, verify]
-    produces:
-      design: brief
-      implement: candidate
     brief_fields: [scope, design_decision, acceptance]
     triggers:
       independent_risk: [time_boundary, compatibility]
+      impact_boundary: [affected_callers, public_contract, compatibility, shared_boundary]
+      design_alternatives: [design_alternatives]
     on_verify:
       pass: done
       implementation_gap: implement
@@ -61,12 +164,12 @@ playbooks:
       blocked: halt
   bug_fix:
     steps: [diagnose, plan, fix, verify]
-    produces:
-      diagnose: brief
-      fix: candidate
     brief_fields: [reproduction, expected_behavior, acceptance]
     triggers:
       independent_risk: [cross_platform_reproduction, shared_boundary]
+      impact_boundary: [affected_callers, public_contract, compatibility, shared_boundary]
+      unclear_call_chain: [unclear_call_chain]
+      unclear_decision_history: [unclear_decision_history]
     on_verify:
       pass: done
       implementation_gap: fix

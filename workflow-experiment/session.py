@@ -16,10 +16,10 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def stage(command, scenario, step, artifacts):
+def stage(command, scenario, step, artifacts, *, cli):
     state = {"artifacts": artifacts, "risks": SCENARIOS[scenario][2]}
     result = subprocess.run(
-        ["ruby", str(PROJECT / "scripts/workflow_stage.rb"), command, scenario, step],
+        ["ruby", str(cli), command, scenario, step],
         input=json.dumps(state), text=True, capture_output=True, check=True,
     )
     receipt = json.loads(result.stdout)

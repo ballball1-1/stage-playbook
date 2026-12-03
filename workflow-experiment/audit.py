@@ -1,10 +1,14 @@
 """Replay the frozen handoffs, compare the evidence, and check the playbook verdicts."""
 import argparse
+from functools import partial
 import hashlib
+from pathlib import Path
 import re
+from shutil import copyfile
+from tempfile import TemporaryDirectory
 
 from probe import run, variants
-from session import PROJECT, ROOT, SCENARIOS, adjudicate_plan, read, stage
+from session import PROJECT, ROOT, SCENARIOS, adjudicate_plan, read, stage as run_stage
 
 
 def require(condition, message):
@@ -43,7 +47,7 @@ def wall_seconds(directory, arm):
     return elapsed
 
 
-def check_handoffs(scenario, directory, artifacts, check_skills):
+def check_handoffs(scenario, directory, artifacts, check_skills, stage):
     design, implementation, _ = SCENARIOS[scenario]
     brief = {"brief": artifacts["brief"]}
     plan = {**brief, "plan_record": artifacts["plan_record"]}
@@ -66,7 +70,7 @@ def check_handoffs(scenario, directory, artifacts, check_skills):
         require(verify_entry == candidate["receipts"][1], f"Verification entry changed in {directory}")
 
 
-def inspect_arm(scenario, arm, catalog, oracle, check_skills):
+def inspect_arm(scenario, arm, catalog, oracle, check_skills, stage):
     directory = ROOT / "results" / scenario / arm
     brief, plan = adjudicate_plan(scenario, arm, directory)
     require(plan == read(directory / "plan.json"), f"Frozen plan changed in {directory}")
@@ -143,7 +147,7 @@ def inspect_arm(scenario, arm, catalog, oracle, check_skills):
     artifacts = {
         "brief": brief, "plan_record": plan, "candidate": entry["candidate"],
     }
-    check_handoffs(scenario, directory, artifacts, check_skills)
+    check_handoffs(scenario, directory, artifacts, check_skills, stage)
     artifacts["verification_record"] = verification_record
     transition = stage("finish", scenario, "verify", artifacts)
     receipt = read(directory / "verify-exit.json")
@@ -163,14 +167,7 @@ def inspect_arm(scenario, arm, catalog, oracle, check_skills):
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check-skills", action="store_true", help="compare bound Skill paths and content hashes")
-    args = parser.parse_args()
-    manifest = read(ROOT / "results" / "inputs.json")
-    for path, digest in manifest["files"].items():
-        require(hashlib.sha256((PROJECT / path).read_bytes()).hexdigest() == digest,
-                f"Pre-dispatch inputs changed: {path}")
+def audit(check_skills, stage):
     catalog = read(ROOT / "oracle" / "catalog.json")
     summary = {}
     for scenario in SCENARIOS:
@@ -181,7 +178,7 @@ def main():
                     f"Version has changed: {scenario}/{rev}")
         oracle = replay(scenario, ROOT / "oracle" / f"{scenario}_suite.py",
                         read(ROOT / "results" / scenario / "oracle-runs.json"))
-        arms = {arm: inspect_arm(scenario, arm, catalog[scenario], oracle, args.check_skills)
+        arms = {arm: inspect_arm(scenario, arm, catalog[scenario], oracle, check_skills, stage)
                 for arm in ("single", "parallel")}
         single, parallel = (set(arms[arm]["all_roots"]) for arm in ("single", "parallel"))
         arms["contrast"] = {
@@ -202,6 +199,28 @@ def main():
                   f"{result['executed_checks']} checks | {len(result['all_roots'])} roots | "
                   f"{len(result['events'])} handoff events | verify -> {result['playbook_next']}")
         print(f"{scenario}: net added {arms['contrast']['net_additional']:+d}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-skills", action="store_true", help="compare bound Skill paths and content hashes")
+    args = parser.parse_args()
+    manifest = read(ROOT / "results" / "inputs.json")
+    for path, digest in manifest["files"].items():
+        require(hashlib.sha256((PROJECT / path).read_bytes()).hexdigest() == digest,
+                f"Recorded inputs changed: {path}")
+
+    # The experiment predates Skill tracks on design, diagnose, implement and fix.
+    # The runner locates its config next to scripts/, so stage the recorded config there.
+    with TemporaryDirectory() as directory:
+        replay_root = Path(directory)
+        cli = replay_root / "scripts/workflow_stage.rb"
+        cli.parent.mkdir()
+        copyfile(PROJECT / "scripts/workflow_stage.rb", cli)
+        copyfile(ROOT / "recorded-stage-config.yaml", replay_root / "workflow-stage-config.yaml")
+        if args.check_skills:
+            (replay_root / ".workflow-skills").symlink_to(PROJECT / ".workflow-skills", target_is_directory=True)
+        audit(args.check_skills, partial(run_stage, cli=cli))
 
 
 if __name__ == "__main__":

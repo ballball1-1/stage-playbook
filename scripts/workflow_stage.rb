@@ -11,6 +11,13 @@ def check(condition, message)
   raise ArgumentError, message unless condition
 end
 
+def skill_specs(track)
+  methods = track.fetch("methods", [])
+  check(methods.is_a?(Array) && methods.all? { |method| method.is_a?(Hash) },
+        "methods must be an array of objects")
+  [track, *methods]
+end
+
 def validate_config(config)
   check(config.fetch("version") == 1, "unsupported config version")
   stages = config.fetch("stages")
@@ -18,16 +25,18 @@ def validate_config(config)
     tracks = stage.fetch("tracks")
     ids = tracks.map { |track| track.fetch("id") }
     check(ids.uniq == ids, "#{name}: duplicate track ID")
-    tracks.each do |track|
-      check(%w[always independent_risk].include?(track.fetch("when")), "#{name}: invalid track trigger")
-      check(track.fetch("skill").match?(%r{\A[a-z0-9-]+/[a-z0-9-]+\z}), "#{name}: invalid skill reference")
+    tracks.flat_map { |track| skill_specs(track) }.each do |spec|
+      condition = spec.fetch("when")
+      check(condition.is_a?(String) && condition.match?(/\A[a-z][a-z0-9_]*\z/), "#{name}: invalid track trigger")
+      reference = spec.fetch("skill")
+      check(reference.is_a?(String) && reference.match?(%r{\A[a-z0-9-]+/[a-z0-9-]+\z}), "#{name}: invalid skill reference")
     end
   end
   bindings = config.fetch("skill_bindings", {})
   check(bindings.is_a?(Hash), "skill_bindings must be an object")
-  tracks = stages.values.flat_map { |stage| stage.fetch("tracks") }
+  specs = stages.values.flat_map { |stage| stage.fetch("tracks") }.flat_map { |track| skill_specs(track) }
   bindings.each_key do |reference|
-    check(tracks.any? { |track| track.fetch("skill") == reference },
+    check(specs.any? { |spec| spec.fetch("skill") == reference },
           "binding for unconfigured Skill: #{reference}")
     check_binding(bindings[reference], reference)
   end
@@ -35,6 +44,20 @@ def validate_config(config)
     steps = playbook.fetch("steps")
     check(steps.uniq == steps && steps.last == "verify", "#{name}: invalid step sequence")
     check((steps & TERMINALS).empty?, "#{name}: reserved step name")
+    triggers = playbook.fetch("triggers", {})
+    check(triggers.is_a?(Hash), "#{name}: triggers must be an object")
+    used_triggers = steps.flat_map do |step|
+      tracks = stages[step]&.fetch("tracks") || []
+      tracks.flat_map { |track| skill_specs(track).map { |spec| spec.fetch("when") } }
+    end.uniq - ["always"]
+    missing_triggers = used_triggers - triggers.keys
+    check(missing_triggers.empty?, "#{name}: missing triggers: #{missing_triggers.join(', ')}")
+    unknown_triggers = triggers.keys - used_triggers
+    check(unknown_triggers.empty?, "#{name}: unused triggers: #{unknown_triggers.join(', ')}")
+    triggers.each do |condition, labels|
+      check(labels.is_a?(Array) && !labels.empty? && labels.all? { |label| label.is_a?(String) && !label.strip.empty? },
+            "#{name}/#{condition}: expected a nonempty array of risk labels")
+    end
     available = []
     steps.each do |step|
       stage = stages[step]
@@ -126,11 +149,22 @@ def execute(config, command, name, step, request)
   if command == "enter"
     risks = request.fetch("risks", [])
     check(risks.is_a?(Array), "risks must be an array")
-    active = (risks & playbook.fetch("triggers").fetch("independent_risk")).any?
-    tracks = stage ? stage.fetch("tracks").select { |track| track.fetch("when") == "always" || active } : []
+    triggers = playbook.fetch("triggers", {})
+    selected = lambda do |spec|
+      condition = spec.fetch("when")
+      condition == "always" || (risks & triggers.fetch(condition)).any?
+    end
     overrides = request.fetch("skill_bindings", {})
     check(overrides.is_a?(Hash), "request skill_bindings must be an object")
-    calls = resolve_calls(tracks, config.fetch("skill_bindings", {}).merge(overrides))
+    bindings = config.fetch("skill_bindings", {}).merge(overrides)
+    calls = (stage&.fetch("tracks") || []).each_with_object([]) do |track, calls|
+      methods = track.fetch("methods", []).select(&selected)
+      next unless selected.call(track) || !methods.empty?
+
+      call = resolve_calls([track.reject { |key, _| key == "methods" }], bindings).first
+      call["methods"] = resolve_calls(methods, bindings) unless methods.empty?
+      calls << call
+    end
     return { step: step, inputs: inputs, output: output, tracks: calls,
              merge: stage&.fetch("merge"), exit: stage&.fetch("exit") }
   end
@@ -166,7 +200,8 @@ begin
              { playbooks: config.fetch("playbooks").keys }
            when "validate-skills"
              tracks = config.fetch("stages").values.flat_map { |stage| stage.fetch("tracks") }
-             calls = resolve_calls(tracks.uniq { |track| track.fetch("skill") },
+             specs = tracks.flat_map { |track| skill_specs(track) }
+             calls = resolve_calls(specs.uniq { |spec| spec.fetch("skill") },
                                    config.fetch("skill_bindings", {}))
              { skills: calls.to_h { |call| [call.fetch("skill"), call.fetch("invocation").fetch("path")] } }
            when "enter", "finish"

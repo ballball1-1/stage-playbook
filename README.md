@@ -7,7 +7,7 @@ Stage Playbook 把功能开发和缺陷修复的阶段交接写成一份 YAML。
 | 功能开发 `feature` | `design → plan → implement → verify` |
 | 缺陷修复 `bug_fix` | `diagnose → plan → fix → verify` |
 
-两条路线共用 `plan` 和 `verify`。每阶段都有常规方法，遇到本路线配置的风险标签时，再加入风险检查或独立评审。从 [YAML](workflow-stage-config.yaml) 可以看到每条分工的输入、产物、合并说明和回退规则。
+两条路线共用 `plan` 和 `verify`。每阶段都有默认 Skill。对应标签可启用设计方案比较、诊断中的调用链或历史决策调查，以及计划和验证中的独立分工。从 [YAML](workflow-stage-config.yaml) 可以看到每条分工的输入、产物、合并说明和回退规则。
 
 ## 快速开始
 
@@ -27,18 +27,33 @@ CLI 检查结构、必填字段和关联版本，按风险筛选分工，并根�
 
 ## 固定 Skill 来源
 
+[阶段 Skill 与备选](skill-candidates.md) 列出了默认方法、已接入的 pstack 条件分工、备选及其固定文件链接。
+
 | 上游 | 固定提交 | 用法 |
 | --- | --- | --- |
-| [Addy Osmani · Agent Skills](https://github.com/addyosmani/agent-skills) | `e997ac5b9a74eab332d5e9793bb38a38c8cfdd74` | 任务拆解、测试设计 |
-| [Jesse Vincent · Superpowers](https://github.com/obra/superpowers) | `22f0b463e7a5e579904dd6211a520321035526f7` | 验证证据、独立评审分工 |
+| [Addy Osmani · Agent Skills](https://github.com/addyosmani/agent-skills) | `e997ac5b9a74eab332d5e9793bb38a38c8cfdd74` | 任务拆解、测试设计、逐片实现 |
+| [Jesse Vincent · Superpowers](https://github.com/obra/superpowers) | `22f0b463e7a5e579904dd6211a520321035526f7` | 根因调查、回归修复、证据验证、独立评审 |
+| [Matt Pocock · Skills](https://github.com/mattpocock/skills) | `fe3b143d813e0d9f0b22531e4e4c5f239745d643` | 设计访谈与领域建模 |
+| [Michael Denyer · pstack](https://github.com/michael-denyer/pstack-claude) | `659af623a39f8265119e79eff784bf9338f39d58` | 方案比较、调用链与历史决策调查、影响范围取证 |
 
-获取脚本按提交抓取，在被 Git 忽略的 `.workflow-skills/` 下检出整个上游树。保留目录结构可解析 Skill 的相对引用。再次执行时会核对已存在的 checkout 是否干净且处于指定提交。已有本地副本时也可执行 `./scripts/fetch-skills.sh --local-from CHECKOUT_ROOT`，其中该目录下有 `addyosmani-agent-skills` 和 `superpowers` 两个 Git 仓库。两套 Skill 的版权及许可沿用各自固定提交中的 `LICENSE`，checkout 和 Skill 原文由使用者本地获取。
+获取脚本按提交抓取，在被 Git 忽略的 `.workflow-skills/` 下检出整个上游树。保留目录结构可解析 Skill 的相对引用。再次执行时会核对已存在的 checkout 是否干净且处于指定提交。已有本地副本时也可执行 `./scripts/fetch-skills.sh --local-from CHECKOUT_ROOT`，其中该目录下有 `addyosmani-agent-skills`、`superpowers`、`mattpocock-skills` 和 `pstack-claude` 四个 Git 仓库。各套 Skill 的版权及许可沿用各自固定提交中的 `LICENSE`，checkout 和 Skill 原文由使用者本地获取。
+
+### pstack 条件分工
+
+| 路线阶段 | 风险标签 | 选中的 Skill |
+| --- | --- | --- |
+| `feature design` | `design_alternatives`，至少两个需要比较的可行方案 | `pstack/arena` |
+| `bug_fix diagnose` | `unclear_call_chain`，需要厘清调用链 | `pstack/how` |
+| `bug_fix diagnose` | `unclear_decision_history`，需要追溯历史依据 | `pstack/why` |
+| 两条路线的 `verify` | `affected_callers`、`public_contract`、`compatibility` 或 `shared_boundary` | 现有独立评审内的 `pstack/blast-radius` |
+
+主 Agent 可单独或同时标记两项诊断风险。它从 `resource_dir` 读取适用的平台映射，在已授权的数据源和工具范围内收集证据，将结论汇入原有 `brief`。验证中的影响范围方法从评审的 `methods` 获取，证据汇入同一候选的 `verification_record`。
 
 ## 实验结果与复跑
 
 [打开 HTML 实验报告](workflow-experiment/report.html) · [机器可读汇总](workflow-experiment/results/summary.json)
 
-两场合成实验分别模拟 API 字段兼容和筛选请求竞态。两种规划方式在各场都检出相同的 3 个去重根因。API 场景的 3 个均为注入缺陷，竞态场景的 3 个包含 1 个已知基线缺陷和 2 个只在注入版本里出现的根因。并行组在这两次对照里执行更多检查，定稿分别多用 6.560 秒和 9.384 秒。用时从首次规划派发计到计划冻结，包含调度及合并，不包含接手验收。共同参考实现由实验预置，每个场景每组只观测一次。
+历史实验使用[当时的配置](workflow-experiment/recorded-stage-config.yaml)，考察规划与接手验收。当前新增的设计、诊断、实现和修复 Skill 尚无对照实验。两场合成实验分别模拟 API 字段兼容和筛选请求竞态。两种规划方式在各场都检出相同的 3 个去重根因。API 场景的 3 个均为注入缺陷，竞态场景的 3 个包含 1 个已知基线缺陷和 2 个只在注入版本里出现的根因。并行组在这两次对照里执行更多检查，定稿分别多用 6.560 秒和 9.384 秒。用时从首次规划派发计到计划冻结，包含调度及合并，不包含接手验收。共同参考实现由实验预置，每个场景每组只观测一次。
 
 ```sh
 python3 -B workflow-experiment/audit.py
@@ -46,7 +61,7 @@ python3 -B workflow-experiment/audit.py --check-skills
 python3 -B scripts/check-workflow.py
 ```
 
-首条命令可离线运行，核对公开版输入指纹、候选版本哈希、四组冻结计划、四份接手测试和两份独立对照测试，并重算根因、计时和验证出口。后两条需要固定 checkout，前者也核对保存的入口回执和 Skill 内容指纹，后者覆盖两条路线的阶段进入、风险筛选、错误与回退。
+首条命令可离线运行，核对公开版输入指纹、候选版本哈希、四组冻结计划、四份接手测试和两份独立对照测试，并重算根因、计时和验证出口。历史审计的 `--check-skills` 需要 Addy Osmani 和 Superpowers checkout，以核对当时的入口回执和 Skill 内容指纹。路线检查使用当前配置及四套 checkout，覆盖 12 条绑定、两条路线的阶段进入、风险筛选、错误与回退。
 
 公开证据保留测试输出里的退出码、断言和失败位置，回溯路径改为相对路径。计时记录改为相对首次派发的偏移，保留派发间隔和冻结时间，可核算时差。复跑会重新执行 Python 测试和 CLI，核对保存的汇总，同时沿用历史定稿时间及交接事件，重新测量需要另行组织规划和接手实验。
 
