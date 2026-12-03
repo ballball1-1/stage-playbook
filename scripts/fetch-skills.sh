@@ -37,7 +37,7 @@ install_skill_repo() (
         actual=$(git -C "$destination" rev-parse HEAD)
         status=
         if [ "$actual" = "$commit" ]; then
-            if ! status=$(git -C "$destination" status --porcelain) && "$check_only"; then
+            if ! status=$(git -C "$destination" status --porcelain); then
                 printf '%s: could not check checkout status at %s\n' "$name" "$destination" >&2
                 exit 1
             fi

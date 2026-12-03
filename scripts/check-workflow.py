@@ -2,6 +2,7 @@
 """Exercise both playbooks against the pinned Skill checkouts."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 from shutil import copyfile
@@ -403,6 +404,66 @@ def check_candidate_manifest_and_reviews():
     print("candidate-manifest & reviews: fingerprinting, on-disk verification and review receipts passed")
 
 
+def check_fetch_skills_status_error():
+    fetch_script = ROOT / "scripts/fetch-skills.sh"
+    local_source = ROOT / ".workflow-skills"
+    env = {**os.environ, "GIT_ALLOW_PROTOCOL": "file"}
+    with TemporaryDirectory() as directory:
+        scratch = Path(directory) / "proj"
+        script_copy = scratch / "scripts/fetch-skills.sh"
+        script_copy.parent.mkdir(parents=True)
+        copyfile(fetch_script, script_copy)
+
+        def run_fetch(*args):
+            return subprocess.run(
+                ["sh", str(script_copy), *args],
+                env=env, text=True, encoding="utf-8", capture_output=True,
+            )
+
+        installed = run_fetch("--local-from", str(local_source))
+        assert installed.returncode == 0 and installed.stderr == "", (installed.returncode, installed.stderr)
+        no_arg = run_fetch()
+        checked = run_fetch("--check")
+        local_recheck = run_fetch("--local-from", str(local_source))
+        for res in (no_arg, checked, local_recheck):
+            assert res.returncode == 0 and res.stdout == installed.stdout and res.stderr == "", res
+
+        bad = run_fetch("--check", "--local-from", str(local_source))
+        assert bad.returncode == 2 and bad.stdout == "", bad
+
+        # Corrupt .git/index must fail with exit 1 in all three modes (no false pass).
+        repo = scratch / ".workflow-skills/addyosmani-agent-skills"
+        index_path = repo / ".git/index"
+        original_index = index_path.read_bytes()
+        index_path.write_bytes(b"corrupt-index")
+        for args in ((), ("--local-from", str(local_source)), ("--check",)):
+            res = run_fetch(*args)
+            assert res.returncode == 1, f"fetch-skills {args}: expected exit 1 on corrupt index, got {res.returncode}"
+            assert res.stdout == "", f"fetch-skills {args}: expected empty stdout, got {res.stdout!r}"
+            assert "addyosmani-agent-skills: could not check checkout status at" in res.stderr, (args, res.stderr)
+        assert index_path.read_bytes() == b"corrupt-index"
+        index_path.write_bytes(original_index)
+
+        # Dirty working tree must fail with expected a clean checkout.
+        marker = repo / "dirty-marker.tmp"
+        marker.write_text("dirty\n", encoding="utf-8")
+        for args in ((), ("--check",)):
+            res = run_fetch(*args)
+            assert res.returncode == 1 and "expected a clean checkout at" in res.stderr, (args, res)
+        marker.unlink()
+
+        # Wrong HEAD commit must fail with expected a clean checkout.
+        subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+             "commit", "--quiet", "--allow-empty", "-m", "drift"],
+            env=env, check=True,
+        )
+        for args in ((), ("--check",)):
+            res = run_fetch(*args)
+            assert res.returncode == 1 and "expected a clean checkout at" in res.stderr, (args, res)
+    print("fetch-skills: clean parity, corrupt-index failure across all modes, dirty and wrong-commit checks passed")
+
+
 def main():
     assert invoke("validate")["playbooks"] == ["feature", "bug_fix"]
     skills = invoke("validate-skills")["skills"]
@@ -433,6 +494,7 @@ def main():
     check_invalid_triggers()
     check_record_dir()
     check_candidate_manifest_and_reviews()
+    check_fetch_skills_status_error()
 
 
 if __name__ == "__main__":
