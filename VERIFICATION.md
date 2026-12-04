@@ -72,3 +72,16 @@
 - 扩展 [check-workflow.py](scripts/check-workflow.py) 并全量实跑通过：`./scripts/workflow_stage.rb validate`、`./scripts/workflow_stage.rb validate-skills`（25 条绑定全部解析）、`python3 -B scripts/check-workflow.py`（覆盖普通任务与无关标签零误触发、全部新增标签单触发与组合触发、`verify(pass) → deliver → done` 全流程、`deliver` 未通过验收/过期候选/畸形 `delivery_record` 拒绝、`--verify-candidate` 覆盖 `deliver`、历史四阶段配置兼容与不合法 `steps`/`on_verify` 拒绝、五种验收路由及含 `delivery_record` 的回退失效清单）、`python3 -B workflow-experiment/audit.py`、`python3 -B workflow-experiment/audit.py --check-skills`、`./scripts/fetch-skills.sh --check`、`sh -n scripts/fetch-skills.sh` 与 `git diff --check`。
 - 核对 [skill-candidates.md](skill-candidates.md) 中全部 46 个固定提交链接均指向本地固定 checkout 真实文件；从仓库外独立空工作目录调用 `validate`、`validate-skills` 与 `check-workflow.py` 均通过；全部 77 个已跟踪文件的本机路径、宿主标识、UUID、邮箱与凭据模式扫描零匹配。
 - 验证边界说明：本次已完成配置结构、CLI 交付门禁、历史兼容、触发路由、路径解析与全部 `SKILL.md` / 相对资源真实可读性校验；未在真实业务仓库中实跑真实 PR 整理、CI 远端修复、合并冲突解决、生产发布或真实子代理派发。
+
+## 可信快验基建与四任务五阶段实跑试点
+
+在 `f555c88` 基线上以本仓库自身作为试点，连续完成 4 个真实五阶段任务（3 个 `feature`、1 个 `bug_fix`，共 4 个聚焦本地提交），全程通过 `--record-dir`、`candidate-manifest` 与 `--verify-candidate` 留档至 `.workflow-skills/trusted-flow-trials/`（已被 Git 忽略）：
+
+| 序号 | 任务与提交 | 路线 | `verify` 回退 | `verify-local.sh` 耗时 | 实测结果摘要 |
+| --- | --- | --- | ---: | ---: | --- |
+| 1 | `0731481` 新增 [verify-local.sh](scripts/verify-local.sh) 与 [AGENTS.md](AGENTS.md) | `feature` | 0 | 36.29s | 单命令串联 9 项确定性校验（含 `git diff --check`、缓存区检查与已跟踪/未忽略文件隐私凭据扫描）；在带空格路径临时克隆中自 `/tmp` 验证了失败快停与 4 类合成泄露拦截。实现中捕获并修复了跨进程 `time.monotonic()` 计时归零问题（阶段内返工 1 次）。 |
+| 2 | `b9359d5` 候选清单自洽与规范相对路径修复 | `bug_fix` | 1 | 39.37s | 修复未传 `--verify-candidate` 时跳过 `sha256:` 清单摘要核对以及接受非规范/含换行路径的边界缺陷，同步更新 [inputs.json](workflow-experiment/results/inputs.json)。首轮独立评审（`pstack/blast-radius` + `pstack/interrogate`）实跑发现 `build_candidate_manifest` 与校验器对反斜杠/纯空白文件名不一致及 `File.expand_path` 展开前导 `~` 问题，触发 1 次 `verify → fix` 回退并在二轮复验闭环。 |
+| 3 | `4839184` 新增只读 `status --record-dir` 汇总子命令 | `feature` | 1 | 45.92s | 为 [workflow_stage.rb](scripts/workflow_stage.rb) 增加只读进度/回退/待授权项汇总命令（保持 Ruby 2.6.10 兼容）并同步 [inputs.json](workflow-experiment/results/inputs.json)。首轮独立评审（`pstack/blast-radius`）实跑发现从 `plan` 起步留档遇到 `brief_gap` 回退时 `completed_steps` 未清空的问题，触发 1 次 `verify → implement` 回退并在二轮复验闭环。 |
+| 4 | `ce941c8` 并行化 [check-workflow.py](scripts/check-workflow.py) 独立测试集 | `feature` | 0 | **15.68s** | 剖析定位到 372 次串行 Ruby 子进程启动占 `verify-local.sh` 耗时 78.5%，将两条路线与 6 组独立检查平坦拆分为 14 个无共享状态并行任务（保留 `--jobs 1` 串行模式与确定性输出顺序）。按 `pstack/benchmark-checklist` 在 12 核本机执行 5 轮交替对比（零错误、10 次标准输出逐字节一致、372/372 CLI 调用等价）：`--jobs 1` 中位数 `33.340s`（`32.395–33.393s`）降至并行中位数 `6.633s`（`6.138–6.960s`），加速 **5.03×**，`verify-local.sh` 端到端由 `45.92s` 降至 **`15.68s`**（**2.93×**）。 |
+
+- 边界说明：本轮实跑覆盖了 `feature` 与 `bug_fix` 两条完整五阶段路线、两次真实独立评审引发的 `verify` 回退、性能基准核查与 `deliver` 本地就绪门禁；未在 GitHub Actions Linux（`ubuntu-latest` / `dash`）上实际触发远端 CI，且 `deliver` 的远端写入条件方法（`fix-ci`、`fix-merge-conflicts`、`shipping-and-launch`、`deprecation-and-migration`）尚未在真实远端分支场景触发。
