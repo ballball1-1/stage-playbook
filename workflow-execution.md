@@ -12,18 +12,24 @@
 
 主 Agent 读取每条分工的原始 Skill 文件，从 `resource_dir` 解析相对资源，包含分工可选字段 `resources` 中列出的配套文件。设计阶段的两个配套 Skill 由主 Agent 直接读取。分工可声明 `methods`，每项以相同规则匹配自己的 `when`。匹配的方法会选中所属分工，即使分工的 `when` 未命中。入口只返回匹配的方法，其 `invocation` 和资源相对于各自的 Skill。主 Agent 把这些方法纳入同一次分工。结合 `scope`（若提供）、`returns`、`merge` 和 `exit` 执行适用部分，将结果汇成一个当前阶段产物。实际如何使用代理由运行环境和主 Agent 决定。
 
-初始设计或诊断阶段可用 `{"artifacts": {}}` 进入。回退到设计或诊断时可用相同入口。以下例子会分别返回默认分工和相应的 pstack 分工。
+初始设计或诊断阶段可用 `{"artifacts": {}}` 进入。回退到设计或诊断时可用相同入口。以下例子会分别返回默认分工和相应的条件分工。
 
 ```sh
-printf '%s\n' '{"artifacts":{},"risks":["design_alternatives"]}' |
+printf '%s\n' '{"artifacts":{},"risks":["architecture_boundary","api_contract","design_alternatives"]}' |
   ./scripts/workflow_stage.rb enter feature design
 printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_history"]}' |
   ./scripts/workflow_stage.rb enter bug_fix diagnose
 ```
 
-主 Agent 从每路的 `platform_resources` 选择当前平台对应的相对路径并读取映射，只应用与当前范围相符的工具用法。诊断查询保持只读，并限于已授权的代码、提交、PR 或决策记录。设计比较在派发经过授权且工具可用时可独立展开，否则可顺序应用同一量表，并在报告中注明。主 Agent 将各路证据汇入原 `brief`。计划和验证原有的 `independent_risk` 规则继续适用。
+在 `feature design` 中，`architecture_boundary` 启用 `pstack/architect`（勾画两套类型/签名/模块边界草图并确定单一状态归属），`api_contract` 或 `public_contract` 启用 `addyosmani/api-and-interface-design`（明确契约、错误语义、边界校验、兼容性与幂等约定），`design_alternatives` 启用 `pstack/arena`。三者可按需单独或组合启用。对带有 `platform_resources` 的分工，主 Agent 从 `resource_dir` 选择当前平台对应的相对路径并读取映射，只应用与当前范围相符的工具用法，并禁用 `poteto-mode` 自动路由与越界实现。诊断查询保持只读，并限于已授权的代码、提交、PR 或决策记录。设计比较在派发经过授权且工具可用时可独立展开，否则可顺序应用同一量表，并在报告中注明。主 Agent 将各路证据汇入原 `brief`。计划和验证原有的 `independent_risk` 规则继续适用。
 
-两条路线进入 `verify` 时，若改动涉及调用方、公共契约、兼容性或共享边界，分别使用 `affected_callers`、`public_contract`、`compatibility` 或 `shared_boundary`。入口在现有 `independent_review` 的 `methods` 内返回 `pstack/blast-radius`。在这一次评审内追踪受影响的消费者，并用真实调用或最小回归测试检验候选版本的安全假设。已提交的候选可运行该方法相对目录下的 `scripts/impact.py BASE HEAD` 获取线索。未提交的候选直接用差异和源码搜索。主 Agent 将代码位置、测试命令、结果和未证实风险写入同一版本的 `verification_record`。风险标签只影响阶段入口，验收结论仍按既有路由处理。
+两条路线进入 `verify` 时，三类条件方法各司其职且不重复评审：
+
+- 涉及性能提升、延迟、吞吐或回归数据结论时，标记 `performance_benchmark`：入口在主验收 `execute_checks` 的 `methods` 内返回 `pstack/benchmark-checklist`，要求在同一验收内完成瓶颈定位、生产态配置、理论上限、错误计数、至少 5 次交替复跑的中位数与波动区间、端到端占比及工作真实执行核查，不额外强制触发独立评审。
+- 涉及调用方、公共契约、兼容性或共享边界时，标记 `affected_callers`、`public_contract`、`compatibility` 或 `shared_boundary`：入口在现有 `independent_review` 的 `methods` 内返回 `pstack/blast-radius`。已提交的候选可运行该方法相对目录下的 `scripts/impact.py BASE HEAD` 获取线索；未提交的候选直接用差异和源码搜索，并以真实调用或最小回归测试检验安全假设。
+- 涉及高风险、安全敏感或需对抗挑刺的变更时，标记 `adversarial_review` 或 `security_sensitive`：入口在现有 `independent_review` 的 `methods` 内返回 `pstack/interrogate`（配套 `in-your-own-words` 与 `arena` 参考）。先复述意图再只读对抗验证，仅保留经实跑复验且违背意图的发现，禁止修改代码；授权且工具支持时可多路并行，否则顺序执行并注明实际评审方式。
+
+即使同时命中 `independent_risk`、`impact_boundary` 与 `adversarial_review` 的多个标签，入口也只返回一次 `independent_review`（在 `methods` 中同时列出命中的方法）。主 Agent 将主验收、性能核查、影响范围和对抗验证证据汇入同一候选版本的 `verification_record`。风险标签只影响阶段入口，验收结论仍按既有路由处理。
 
 ## 完成阶段
 

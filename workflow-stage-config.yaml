@@ -3,6 +3,7 @@ version: 1
 # Bind these pinned local checkouts for this playbook.
 skill_bindings:
   # https://github.com/addyosmani/agent-skills.git @ e997ac5b9a74eab332d5e9793bb38a38c8cfdd74
+  addyosmani/api-and-interface-design: ".workflow-skills/addyosmani-agent-skills/skills/api-and-interface-design/SKILL.md"
   addyosmani/planning-and-task-breakdown: ".workflow-skills/addyosmani-agent-skills/skills/planning-and-task-breakdown/SKILL.md"
   addyosmani/test-driven-development: ".workflow-skills/addyosmani-agent-skills/skills/test-driven-development/SKILL.md"
   addyosmani/incremental-implementation: ".workflow-skills/addyosmani-agent-skills/skills/incremental-implementation/SKILL.md"
@@ -14,10 +15,13 @@ skill_bindings:
   # https://github.com/mattpocock/skills.git @ fe3b143d813e0d9f0b22531e4e4c5f239745d643
   mattpocock/grill-with-docs: ".workflow-skills/mattpocock-skills/skills/engineering/grill-with-docs/SKILL.md"
   # https://github.com/michael-denyer/pstack-claude.git @ 659af623a39f8265119e79eff784bf9338f39d58
+  pstack/architect: ".workflow-skills/pstack-claude/plugins/pstack/skills/architect/SKILL.md"
   pstack/arena: ".workflow-skills/pstack-claude/plugins/pstack/skills/arena/SKILL.md"
   pstack/how: ".workflow-skills/pstack-claude/plugins/pstack/skills/how/SKILL.md"
   pstack/why: ".workflow-skills/pstack-claude/plugins/pstack/skills/why/SKILL.md"
+  pstack/benchmark-checklist: ".workflow-skills/pstack-claude/plugins/pstack/skills/benchmark-checklist/SKILL.md"
   pstack/blast-radius: ".workflow-skills/pstack-claude/plugins/pstack/skills/blast-radius/SKILL.md"
+  pstack/interrogate: ".workflow-skills/pstack-claude/plugins/pstack/skills/interrogate/SKILL.md"
 stages:
   design:
     inputs: []
@@ -29,6 +33,21 @@ stages:
         resources: ["../../productivity/grilling/SKILL.md", "../domain-modeling/SKILL.md"]
         scope: "从 resource_dir 读取两项同仓方法，借用访谈和领域建模来澄清术语、边界行为与取舍。仅整理设计证据；词汇表、ADR、票据和代码改动不属于此分工。"
         returns: "已确认术语、行为示例、取舍和待决问题"
+      - id: sketch_architecture
+        when: architecture_boundary
+        skill: pstack/architect
+        platform_resources:
+          codex: "../poteto-mode/references/codex-tools.md"
+          copilot: "../poteto-mode/references/copilot-tools.md"
+          muse: "../poteto-mode/references/muse-tools.md"
+          antigravity: "../poteto-mode/references/agy-tools.md"
+        scope: "变更跨越多个模块、状态归属或接口边界时，先追踪涉及的系统，勾画两套结构草图（类型、签名、模块边界），选出状态单归属且调用方认知成本最低的方案。只产出设计草图与取舍依据写入 brief；若存在多方案争议，改用 design_alternatives 触发 arena，不在此处直接调用 arena。按需读取适用平台映射，禁用 poteto-mode 自动路由和代码实现。"
+        returns: "涉及系统与边界、两套结构草图（类型/签名/模块边界）、状态归属、推荐方案与取舍"
+      - id: design_interface
+        when: interface_contract
+        skill: addyosmani/api-and-interface-design
+        scope: "变更涉及新增或调整 API、模块契约、错误语义、边界校验、幂等或兼容演进时，按契约优先原则明确输入输出类型、一致错误格式、边界校验点、向后兼容策略及幂等约束。只产出接口契约设计写入 brief，不在此处编写实现代码或运维迁移方案。"
+        returns: "接口契约与输入输出类型、错误语义、边界校验规则、兼容性与幂等约定、待确认项"
       - id: compare_design_alternatives
         when: design_alternatives
         skill: pstack/arena
@@ -44,7 +63,7 @@ stages:
           - "../principle-prove-it-works/SKILL.md"
         scope: "至少有两个需要比较的可行设计时，用同一需求和量表逐项比较，记录可取部分和淘汰依据。只产出设计建议。按需读取适用平台映射，经授权才派发。顺序比较须如实注明。禁用 poteto-mode 自动路由、插件流程和实现操作。"
         returns: "候选、逐项评分及证据、推荐与取舍、评审方式"
-    merge: "主 Agent 汇总术语、边界和适用的方案比较证据，将设计决策及验收条件写入一份 brief。"
+    merge: "主 Agent 汇总术语、边界以及适用的架构草图、接口契约和方案比较证据，将设计决策及验收条件写入一份 brief。"
     output: brief
     required_fields: [revision, scope, design_decision, acceptance]
     exit: "范围、设计决定和验收行为明确，影响验收的疑问已经解决。"
@@ -130,19 +149,37 @@ stages:
       - id: execute_checks
         when: always
         skill: superpowers/verification-before-completion
-        returns: "验收 ID、被验版本、环境、命令、结果"
+        scope: "针对当前候选版本实跑检查命令并记录原始证据；命中性能核查方法时在同一验收中完成测量可信度核验。"
+        returns: "验收 ID、被验版本、环境、命令、结果，以及适用的性能测量核查证据"
+        methods:
+          - when: performance_benchmark
+            skill: pstack/benchmark-checklist
+            scope: "当验收包含性能提升、延迟、吞吐或回归结论时，在主验收执行中逐项核查瓶颈定位、生产态配置、理论上限、错误计数、至少 5 次交替复跑的中位数与波动区间、端到端占比以及工作是否真实执行。只核验测量证据并写入 verification_record，关键项无法确认时标为 inconclusive；禁用 poteto-mode 自动路由、外部剧本流程和代码修改。"
+            returns: "性能声明与结论、指标与单位、交替运行次数与中位数/波动区间、瓶颈定位、错误与真实执行核验、未解缺口"
       - id: independent_review
         when: independent_risk
         skill: superpowers/subagent-driven-development
         scope: "只借评审分工，检查同一版本并报告发现。在同一次评审内应用选中的取证方法。"
-        returns: "验收 ID、发现、依据、修订建议，以及适用的影响范围证据"
+        returns: "验收 ID、发现、依据、修订建议，以及适用的影响范围或对抗验证证据"
         methods:
           - when: impact_boundary
             skill: pstack/blast-radius
             resources: ["scripts/impact.py"]
             scope: "仅针对调用方、公共契约、兼容性或共享边界取证。对已提交版本可用相对 reader 生成线索；未提交版本直接读差异、搜索调用方和契约。以最小真实调用或回归检查验证安全假设，涉及变化或移除的行为时对照基线。沿用本次独立评审，不另派评审。"
             returns: "候选版本、受影响消费者及代码位置、安全假设、检查命令及结果、未证实风险"
-    merge: "主 Agent 将影响范围证据汇入同一候选版本的 verification_record。冲突未复验前保留为未通过。"
+          - when: adversarial_review
+            skill: pstack/interrogate
+            platform_resources:
+              codex: "../poteto-mode/references/codex-tools.md"
+              copilot: "../poteto-mode/references/copilot-tools.md"
+              muse: "../poteto-mode/references/muse-tools.md"
+              antigravity: "../poteto-mode/references/agy-tools.md"
+            resources:
+              - "../in-your-own-words/SKILL.md"
+              - "../arena/SKILL.md"
+            scope: "针对高风险、安全敏感或需对抗挑刺的候选变更，先复述变更意图，再以只读对抗方式尝试击穿实现；仅保留经真实运行（复现命令、失败测试或输出）并在复跑中确认违背意图的发现，剔除未实跑或纯风格意见。按需读取适用平台映射，经授权可多路并行，否则顺序执行并注明实际评审方式。沿用本次独立评审，不另派评审；禁止应用修复、poteto-mode 自动路由和插件安装流程。"
+            returns: "意图复述、经实跑复验的发现（命令、输出、违背意图说明及来源）、剔除发现计数与原因、评审方式"
+    merge: "主 Agent 将主验收以及适用的性能核查、影响范围和对抗验证证据汇入同一候选版本的 verification_record。冲突未复验前保留为未通过。"
     output: verification_record
     required_fields: [candidate_revision, acceptance_results, findings, verdict]
     exit: "所有必验条件通过，阻塞发现已处理。"
@@ -155,6 +192,10 @@ playbooks:
     triggers:
       independent_risk: [time_boundary, compatibility]
       impact_boundary: [affected_callers, public_contract, compatibility, shared_boundary]
+      adversarial_review: [adversarial_review, security_sensitive]
+      performance_benchmark: [performance_benchmark]
+      architecture_boundary: [architecture_boundary]
+      interface_contract: [api_contract, public_contract]
       design_alternatives: [design_alternatives]
     on_verify:
       pass: done
@@ -168,6 +209,8 @@ playbooks:
     triggers:
       independent_risk: [cross_platform_reproduction, shared_boundary]
       impact_boundary: [affected_callers, public_contract, compatibility, shared_boundary]
+      adversarial_review: [adversarial_review, security_sensitive]
+      performance_benchmark: [performance_benchmark]
       unclear_call_chain: [unclear_call_chain]
       unclear_decision_history: [unclear_decision_history]
     on_verify:

@@ -51,3 +51,13 @@
   2. 只索引字面文件名/符号引用，无法自动发现通过目录布局间接消费 `.workflow-skills/` 的文件（如 `workflow-stage-config.yaml` 与 `workflow-experiment/audit.py`），且每文件最多保留 3 条命中、总计最多 60 个引用路径。
   3. 仅读取已提交 Git 对象（`git ls-tree` / `git cat-file`），不适用于未提交工作树变更。
 - 新增轻量 Linux CI 工作流 [.github/workflows/ci.yml](.github/workflows/ci.yml)，按序覆盖：`sh -n scripts/fetch-skills.sh` → 无依赖环境 `./scripts/workflow_stage.rb validate` 与 `python3 -B workflow-experiment/audit.py` → 远程 HTTPS `./scripts/fetch-skills.sh` → `./scripts/fetch-skills.sh --check` → `./scripts/workflow_stage.rb validate-skills` → `python3 -B scripts/check-workflow.py` → `python3 -B workflow-experiment/audit.py --check-skills`。本地已校验 YAML 语法、在无 `.workflow-skills/` 的临时目录验证离线步骤，并在当前工作树通过其余本地步骤；尚未在 GitHub Actions 的 `ubuntu-latest`（`dash` + 远端 HTTPS）上实际触发远端运行。
+
+## `design` 与 `verify` 条件 Skill 扩展（12 → 16 条绑定）
+
+- 在 [workflow-stage-config.yaml](workflow-stage-config.yaml) 新增 4 条条件绑定，总绑定数由 12 增至 16，未修改 [workflow_stage.rb](scripts/workflow_stage.rb) 或历史实验快照（[inputs.json](workflow-experiment/results/inputs.json) 与 [recorded-stage-config.yaml](workflow-experiment/recorded-stage-config.yaml) 均未变更）：
+  - `feature design` 新增条件分工：`sketch_architecture`（`architecture_boundary` → `pstack/architect`，含 4 份平台映射）与 `design_interface`（`api_contract` / `public_contract` → `addyosmani/api-and-interface-design`）。
+  - 两条路线的 `verify` 新增条件方法：`execute_checks.methods` 加入 `performance_benchmark` → `pstack/benchmark-checklist`（仅核查性能测量可信度，不强制触发独立评审）；`independent_review.methods` 加入 `adversarial_review` / `security_sensitive` → `pstack/interrogate`（与 `pstack/blast-radius` 并列，联动 `../in-your-own-words/SKILL.md`、`../arena/SKILL.md` 与 4 份平台映射，多标签命中仍只返回一次独立评审）。
+  - 重依赖或职责重叠候选（`pstack/statechart`、`pstack/thermos`、`addyosmani/doubt-driven-development`）未直接绑定，保留说明于 [skill-candidates.md](skill-candidates.md)。
+- 扩展 [check-workflow.py](scripts/check-workflow.py) 并依次实跑通过：`./scripts/workflow_stage.rb validate`、`./scripts/workflow_stage.rb validate-skills`（16 条绑定全部解析）、`python3 -B scripts/check-workflow.py`（覆盖普通任务与无关标签零触发、所有新增标签单触发与组合触发、多标签命中 `independent_review` 去重、新增触发器失效配置负向校验、`SKILL.md` 及相对资源/平台映射真实可读、两条路线五种回退路由保持不变）、`python3 -B workflow-experiment/audit.py`、`python3 -B workflow-experiment/audit.py --check-skills`、`./scripts/fetch-skills.sh --check`、`sh -n scripts/fetch-skills.sh` 与 `git diff --check`。
+- 从仓库外独立空工作目录调用 `validate`、`validate-skills` 与 `check-workflow.py` 均通过；全部 77 个已跟踪文件的路径、宿主标识、UUID、邮箱与凭据模式扫描零匹配。
+- 验证边界说明：本次已完成配置结构、触发路由、绑定路径解析以及 `SKILL.md` / 相对资源 / 平台映射文件真实可读性校验；未对新增 4 个 Skill 实际派发多模型对抗子代理、未执行真实性能基准交替复跑或实际业务设计任务对照实验。

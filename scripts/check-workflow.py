@@ -52,34 +52,70 @@ def check_default_track(scenario, step, state, inputs, output):
     return track
 
 
-def check_pstack_tracks(skills):
+def check_conditional_tracks(skills):
     cases = [
         ("feature", "design", [], []),
-        ("feature", "design", ["unclear_call_chain", "compatibility"], []),
-        ("feature", "design", ["design_alternatives"], ["arena"]),
+        (
+            "feature",
+            "design",
+            ["unclear_call_chain", "compatibility", "performance_benchmark", "adversarial_review", "security_sensitive"],
+            [],
+        ),
+        ("feature", "design", ["architecture_boundary"], ["pstack/architect"]),
+        ("feature", "design", ["api_contract"], ["addyosmani/api-and-interface-design"]),
+        ("feature", "design", ["public_contract"], ["addyosmani/api-and-interface-design"]),
+        ("feature", "design", ["design_alternatives"], ["pstack/arena"]),
+        (
+            "feature",
+            "design",
+            ["architecture_boundary", "api_contract"],
+            ["pstack/architect", "addyosmani/api-and-interface-design"],
+        ),
+        (
+            "feature",
+            "design",
+            ["architecture_boundary", "public_contract", "design_alternatives"],
+            ["pstack/architect", "addyosmani/api-and-interface-design", "pstack/arena"],
+        ),
         ("bug_fix", "diagnose", [], []),
-        ("bug_fix", "diagnose", ["design_alternatives", "shared_boundary"], []),
-        ("bug_fix", "diagnose", ["unclear_call_chain"], ["how"]),
-        ("bug_fix", "diagnose", ["unclear_decision_history"], ["why"]),
-        ("bug_fix", "diagnose", ["unclear_call_chain", "unclear_decision_history"], ["how", "why"]),
+        (
+            "bug_fix",
+            "diagnose",
+            [
+                "design_alternatives",
+                "architecture_boundary",
+                "api_contract",
+                "shared_boundary",
+                "performance_benchmark",
+                "adversarial_review",
+            ],
+            [],
+        ),
+        ("bug_fix", "diagnose", ["unclear_call_chain"], ["pstack/how"]),
+        ("bug_fix", "diagnose", ["unclear_decision_history"], ["pstack/why"]),
+        ("bug_fix", "diagnose", ["unclear_call_chain", "unclear_decision_history"], ["pstack/how", "pstack/why"]),
     ]
+    pstack_with_platform = {"pstack/architect", "pstack/arena", "pstack/how", "pstack/why"}
     for scenario, step, risks, expected in cases:
         receipt = invoke("enter", scenario, step, state={"artifacts": {}, "risks": risks})
         default, *optional = receipt["tracks"]
         assert default["skill"] == STAGE_SKILLS[step], receipt
-        assert [track["skill"] for track in optional] == [f"pstack/{name}" for name in expected], receipt
+        assert [track["skill"] for track in optional] == expected, receipt
         for track in optional:
-            assert track["when"] in risks and track["scope"] and track["returns"], track
+            assert track["scope"] and track["returns"], track
             invocation = track["invocation"]
             path = Path(invocation["path"])
             assert path == Path(skills[track["skill"]])
             assert path.parent == Path(invocation["resource_dir"])
             assert f'\nname: {track["skill"].split("/")[1]}\n' in path.read_text(encoding="utf-8")
-            mappings = track["platform_resources"]
-            assert set(mappings) == {"codex", "copilot", "muse", "antigravity"}, mappings
+            mappings = track.get("platform_resources", {})
+            if track["skill"] in pstack_with_platform:
+                assert set(mappings) == {"codex", "copilot", "muse", "antigravity"}, mappings
+            else:
+                assert not mappings, mappings
             for resource in [*mappings.values(), *track.get("resources", [])]:
                 assert (path.parent / resource).read_text(encoding="utf-8").strip(), resource
-    print("pstack: selected tracks, resolved Skill files and platform resources passed")
+    print("conditional tracks: design/diagnose selection, resolved Skill files and platform resources passed")
 
 
 def check_invalid_triggers():
@@ -87,10 +123,14 @@ def check_invalid_triggers():
     arena_trigger = "      design_alternatives: [design_alternatives]\n"
     cases = [
         (arena_trigger, "", "feature: missing triggers: design_alternatives"),
+        ("when: architecture_boundary", "when: unknown_architecture", "feature: missing triggers: unknown_architecture"),
+        ("when: interface_contract", "when: unknown_interface", "feature: missing triggers: unknown_interface"),
         ("when: unclear_call_chain", "when: unclear_call_chian", "bug_fix: missing triggers: unclear_call_chian"),
         (arena_trigger, "      design_alternatives: design_alternatives\n", "expected a nonempty array"),
         (arena_trigger, arena_trigger + "      unused: [unused]\n", "feature: unused triggers: unused"),
+        ("when: performance_benchmark", "when: unknown_benchmark", "feature: missing triggers: unknown_benchmark"),
         ("when: impact_boundary", "when: unknown_impact", "feature: missing triggers: unknown_impact"),
+        ("when: adversarial_review", "when: unknown_adversarial", "feature: missing triggers: unknown_adversarial"),
     ]
     with TemporaryDirectory() as directory:
         root = Path(directory)
@@ -106,34 +146,79 @@ def check_invalid_triggers():
 def check_verify_methods(scenario, state, skills):
     review_only = {"feature": "time_boundary", "bug_fix": "cross_platform_reproduction"}[scenario]
     impact = ["affected_callers", "public_contract", "compatibility", "shared_boundary"]
-    cases = [([], False, False), (["unrelated"], False, False), ([review_only], True, False)]
-    cases += [([label], True, True) for label in impact]
-    cases.append(([review_only, *impact], True, True))
-    reference = "pstack/blast-radius"
-    for risks, review, use_method in cases:
+    adversarial = ["adversarial_review", "security_sensitive"]
+    benchmark = "performance_benchmark"
+    unrelated = ["unrelated", "architecture_boundary", "api_contract"]
+
+    blast_ref = "pstack/blast-radius"
+    interrogate_ref = "pstack/interrogate"
+    benchmark_ref = "pstack/benchmark-checklist"
+
+    cases = [
+        ([], [], False, []),
+        (unrelated, [], False, []),
+        ([review_only], [], True, []),
+        ([benchmark], [benchmark_ref], False, []),
+        ([review_only, benchmark], [benchmark_ref], True, []),
+    ]
+    cases += [([label], [], True, [blast_ref]) for label in impact]
+    cases += [([label], [], True, [interrogate_ref]) for label in adversarial]
+    cases += [
+        ([review_only, *impact], [], True, [blast_ref]),
+        ([review_only, *adversarial], [], True, [interrogate_ref]),
+        (["public_contract", "adversarial_review"], [], True, [blast_ref, interrogate_ref]),
+        (["affected_callers", "security_sensitive"], [], True, [blast_ref, interrogate_ref]),
+        ([benchmark, "public_contract"], [benchmark_ref], True, [blast_ref]),
+        ([benchmark, "adversarial_review"], [benchmark_ref], True, [interrogate_ref]),
+        (
+            [review_only, benchmark, *impact, *adversarial],
+            [benchmark_ref],
+            True,
+            [blast_ref, interrogate_ref],
+        ),
+    ]
+
+    for risks, expected_check_methods, review, expected_review_methods in cases:
         request = {**state, "risks": risks}
         tracks = invoke("enter", scenario, "verify", state=request)["tracks"]
         expected = ["execute_checks", "independent_review"] if review else ["execute_checks"]
-        assert [track["id"] for track in tracks] == expected, tracks
-        methods = tracks[-1].get("methods", [])
-        if not use_method:
-            assert not methods, tracks
-            continue
-        method, = methods
-        assert method["skill"] == reference and method["scope"] and method["returns"], method
-        path = Path(method["invocation"]["path"])
-        assert path == Path(skills[reference])
-        assert path.parent == Path(method["invocation"]["resource_dir"])
-        assert "\nname: blast-radius\n" in path.read_text(encoding="utf-8")
-        for resource in method["resources"]:
-            assert (path.parent / resource).read_text(encoding="utf-8").strip(), resource
+        assert [track["id"] for track in tracks] == expected, (risks, tracks)
 
-    unusable = {"skill_bindings": {reference: "missing/SKILL.md"}}
-    invoke("enter", scenario, "verify", state={**state, **unusable, "risks": [review_only]})
-    invoke("enter", scenario, "verify", state={**state, **unusable, "risks": impact},
-           error="unreadable SKILL.md")
-    plan = invoke("enter", scenario, "plan", state={**state, "risks": ["affected_callers"]})
-    assert [track["id"] for track in plan["tracks"]] == ["breakdown"], plan
+        check_methods = tracks[0].get("methods", [])
+        assert [method["skill"] for method in check_methods] == expected_check_methods, (risks, check_methods)
+        review_methods = tracks[1].get("methods", []) if review else []
+        assert [method["skill"] for method in review_methods] == expected_review_methods, (risks, review_methods)
+
+        for method in [*check_methods, *review_methods]:
+            ref = method["skill"]
+            assert method["scope"] and method["returns"], method
+            path = Path(method["invocation"]["path"])
+            assert path == Path(skills[ref])
+            assert path.parent == Path(method["invocation"]["resource_dir"])
+            assert f'\nname: {ref.split("/")[1]}\n' in path.read_text(encoding="utf-8")
+            mappings = method.get("platform_resources", {})
+            if ref == interrogate_ref:
+                assert set(mappings) == {"codex", "copilot", "muse", "antigravity"}, mappings
+                assert method["resources"] == ["../in-your-own-words/SKILL.md", "../arena/SKILL.md"], method
+            else:
+                assert not mappings, mappings
+            for resource in [*mappings.values(), *method.get("resources", [])]:
+                assert (path.parent / resource).read_text(encoding="utf-8").strip(), (ref, resource)
+
+    for ref, trigger_risks, safe_risks in [
+        (blast_ref, impact, [review_only]),
+        (interrogate_ref, adversarial, [review_only]),
+        (benchmark_ref, [benchmark], [review_only]),
+    ]:
+        unusable = {"skill_bindings": {ref: "missing/SKILL.md"}}
+        invoke("enter", scenario, "verify", state={**state, **unusable, "risks": safe_risks})
+        invoke("enter", scenario, "verify", state={**state, **unusable, "risks": trigger_risks},
+               error="unreadable SKILL.md")
+
+    for non_plan_risk in ["affected_callers", "adversarial_review", "security_sensitive", "performance_benchmark",
+                          "architecture_boundary", "api_contract"]:
+        plan = invoke("enter", scenario, "plan", state={**state, "risks": [non_plan_risk]})
+        assert [track["id"] for track in plan["tracks"]] == ["breakdown"], (non_plan_risk, plan)
 
 
 def check_route(scenario, first, implementation, example, skills):
@@ -367,7 +452,7 @@ def check_candidate_manifest_and_reviews():
                     "mode": "separate_subagent",
                     "candidate_revision": m1["revision"],
                     "candidate_file_sha256": m1["file_sha256"],
-                    "methods": ["pstack/blast-radius"],
+                    "methods": ["pstack/blast-radius", "pstack/interrogate"],
                 }
             ],
             "verdict": "pass",
@@ -468,11 +553,15 @@ def main():
     assert invoke("validate")["playbooks"] == ["feature", "bug_fix"]
     skills = invoke("validate-skills")["skills"]
     resources = {
+        "pstack/architect": "SKILL.md",
         "pstack/arena": "SKILL.md",
         "pstack/how": "SKILL.md",
         "pstack/why": "SKILL.md",
+        "pstack/benchmark-checklist": "SKILL.md",
         "pstack/blast-radius": "scripts/impact.py",
+        "pstack/interrogate": "SKILL.md",
         "mattpocock/grill-with-docs": "SKILL.md",
+        "addyosmani/api-and-interface-design": "SKILL.md",
         "addyosmani/incremental-implementation": "references/shared/definition-of-done.md",
         "addyosmani/planning-and-task-breakdown": "references/shared/definition-of-done.md",
         "addyosmani/test-driven-development": "references/shared/testing-patterns.md",
@@ -490,7 +579,7 @@ def main():
     invoke("enter", "feature", "absent", state={"artifacts": {}}, error="unknown step")
     check_route("feature", "design", "implement", "feature-plan.json", skills)
     check_route("bug_fix", "diagnose", "fix", "bug-fix-plan.json", skills)
-    check_pstack_tracks(skills)
+    check_conditional_tracks(skills)
     check_invalid_triggers()
     check_record_dir()
     check_candidate_manifest_and_reviews()
