@@ -638,7 +638,128 @@ def check_record_dir():
         invoke("validate", "--record-dir", str(record_dir), error="usage:")
         invoke("validate-skills", "--record-dir", str(record_dir), error="usage:")
         invoke("enter", "bug_fix", "diagnose", "--unknown-flag", state={"artifacts": {}}, error="unknown option")
-    print("record-dir: snapshot/receipt capture, rollback sequence and error recording passed")
+
+        # Read-only status summary on in-progress run with prior failed events.
+        before_entries = sorted(p.name for p in record_dir.iterdir())
+        summary = invoke("status", "--record-dir", str(record_dir))
+        assert sorted(p.name for p in record_dir.iterdir()) == before_entries
+        assert summary["playbook"] == "bug_fix" and summary["status"] == "in_progress", summary
+        assert summary["current_step"] == "diagnose" and summary["next_step"] == "diagnose", summary
+        assert summary["events_total"] == 5 and summary["failed_events"] == 2 and summary["rollbacks"] == 0, summary
+        assert summary["triggered_skills"] == ["pstack/how"] and summary["last_error"] is None, summary
+        assert summary["elapsed_seconds"] >= 0 and summary["pending_authorizations"] == [], summary
+
+        # Failing latest event surfaces last_error without corrupting prior valid state.
+        invoke("enter", "bug_fix", "plan", "--record-dir", str(record_dir),
+               state={"artifacts": {}}, error="missing artifact: brief")
+        after_err = invoke("status", "--record-dir=" + str(record_dir))
+        assert after_err["failed_events"] == 3 and "missing artifact: brief" in after_err["last_error"], after_err
+
+        # Full rollback -> recovery -> deliver -> done lifecycle and halted status.
+        full_dir = Path(directory) / "full-run"
+        run_state = json.loads((ROOT / "examples/bug-fix-plan.json").read_text(encoding="utf-8"))
+        arts = run_state["artifacts"]
+        invoke("enter", "bug_fix", "diagnose", "--record-dir", str(full_dir), state={"artifacts": {}, "risks": ["unclear_call_chain"]})
+        invoke("finish", "bug_fix", "diagnose", "--record-dir", str(full_dir), state=run_state)
+        invoke("enter", "bug_fix", "plan", "--record-dir", str(full_dir), state=run_state)
+        arts["plan_record"] = {
+            "brief_revision": arts["brief"]["revision"],
+            "tasks": ["T1"],
+            "acceptance_mapping": arts["brief"]["acceptance"],
+            "unresolved": [],
+        }
+        invoke("finish", "bug_fix", "plan", "--record-dir", str(full_dir), state=run_state)
+        invoke("enter", "bug_fix", "fix", "--record-dir", str(full_dir), state=run_state)
+        arts["candidate"] = {"revision": "cand-r1"}
+        invoke("finish", "bug_fix", "fix", "--record-dir", str(full_dir), state=run_state)
+        invoke("enter", "bug_fix", "verify", "--record-dir", str(full_dir), state={**run_state, "risks": ["public_contract"]})
+        arts["verification_record"] = {
+            "candidate_revision": "cand-r1",
+            "acceptance_results": {"B1": "fail"},
+            "findings": ["gap"],
+            "verdict": "implementation_gap",
+        }
+        invoke("finish", "bug_fix", "verify", "--record-dir", str(full_dir), state=run_state)
+        rolled = invoke("status", "--record-dir", str(full_dir))
+        assert rolled["status"] == "in_progress" and rolled["rollbacks"] == 1, rolled
+        assert rolled["next_step"] == "fix" and rolled["completed_steps"] == ["diagnose", "plan"], rolled
+        assert rolled["candidate_revision"] is None and rolled["latest_verdict"] == "implementation_gap", rolled
+
+        # Recovery round -> pass -> deliver -> done.
+        for key in ("candidate", "verification_record", "delivery_record"):
+            arts.pop(key, None)
+        invoke("enter", "bug_fix", "fix", "--record-dir", str(full_dir), state=run_state)
+        arts["candidate"] = {"revision": "cand-r2"}
+        invoke("finish", "bug_fix", "fix", "--record-dir", str(full_dir), state=run_state)
+        invoke("enter", "bug_fix", "verify", "--record-dir", str(full_dir), state=run_state)
+        arts["verification_record"] = {
+            "candidate_revision": "cand-r2",
+            "acceptance_results": {"B1": "pass"},
+            "findings": [],
+            "verdict": "pass",
+        }
+        invoke("finish", "bug_fix", "verify", "--record-dir", str(full_dir), state=run_state)
+        invoke("enter", "bug_fix", "deliver", "--record-dir", str(full_dir), state=run_state)
+        arts["delivery_record"] = {
+            "candidate_revision": "cand-r2",
+            "status": "local_ready",
+            "actions": ["local commit ready"],
+            "pending_authorizations": ["git push"],
+        }
+        invoke("finish", "bug_fix", "deliver", "--record-dir", str(full_dir), state=run_state)
+        done = invoke("status", "--record-dir", str(full_dir))
+        assert done["status"] == "done" and done["next_step"] == "done" and done["rollbacks"] == 1, done
+        assert done["completed_steps"] == ["diagnose", "plan", "fix", "verify", "deliver"], done
+        assert done["candidate_revision"] == "cand-r2" and done["latest_verdict"] == "pass", done
+        assert done["delivery_status"] == "local_ready" and done["pending_authorizations"] == ["git push"], done
+        assert "pstack/how" in done["triggered_skills"] and "pstack/blast-radius" in done["triggered_skills"], done
+
+        # Partial-start recording (from plan) rolling back via brief_gap must still clear invalidated completed_steps.
+        partial_dir = Path(directory) / "partial-start-rollback"
+        partial_state = json.loads((ROOT / "examples/feature-plan.json").read_text(encoding="utf-8"))
+        p_arts = partial_state["artifacts"]
+        p_arts["plan_record"] = {
+            "brief_revision": p_arts["brief"]["revision"],
+            "tasks": ["T1"],
+            "acceptance_mapping": p_arts["brief"]["acceptance"],
+            "unresolved": [],
+        }
+        invoke("finish", "feature", "plan", "--record-dir", str(partial_dir), state=partial_state)
+        p_arts["candidate"] = {"revision": "partial-c1"}
+        invoke("finish", "feature", "implement", "--record-dir", str(partial_dir), state=partial_state)
+        p_arts["verification_record"] = {
+            "candidate_revision": "partial-c1",
+            "acceptance_results": {"F1": "fail"},
+            "findings": ["brief gap"],
+            "verdict": "brief_gap",
+        }
+        invoke("finish", "feature", "verify", "--record-dir", str(partial_dir), state=partial_state)
+        partial_rolled = invoke("status", "--record-dir", str(partial_dir))
+        assert partial_rolled["rollbacks"] == 1 and partial_rolled["next_step"] == "design", partial_rolled
+        assert partial_rolled["completed_steps"] == [] and partial_rolled["candidate_revision"] is None, partial_rolled
+
+        # Halted status when verify returns blocked.
+        halt_dir = Path(directory) / "halt-run"
+        halt_arts = {**arts, "verification_record": {**arts["verification_record"], "verdict": "blocked"}}
+        halt_arts.pop("delivery_record", None)
+        invoke("finish", "bug_fix", "verify", "--record-dir", str(halt_dir), state={**run_state, "artifacts": halt_arts})
+        halted = invoke("status", "--record-dir", str(halt_dir))
+        assert halted["status"] == "halted" and halted["next_step"] == "halt" and halted["rollbacks"] == 0, halted
+
+        # Status error boundaries.
+        invoke("status", error="usage:")
+        invoke("status", "--record-dir", str(record_dir), "--verify-candidate", error="usage:")
+        invoke("status", "--record-dir", str(record_dir), "--base-dir", str(directory), error="usage:")
+        invoke("status", "extra", "--record-dir", str(record_dir), error="usage:")
+        invoke("status", "--record-dir", str(Path(directory) / "missing"), error="record_dir is not a directory")
+        empty_dir = Path(directory) / "empty"
+        empty_dir.mkdir()
+        invoke("status", "--record-dir", str(empty_dir), error="no stage records found")
+        corrupt_dir = Path(directory) / "corrupt"
+        corrupt_dir.mkdir()
+        (corrupt_dir / "001-design-enter.json").write_text("{", encoding="utf-8")
+        invoke("status", "--record-dir", str(corrupt_dir), error="unexpected")
+    print("record-dir: snapshot/receipt capture, status summary, rollback sequence and error recording passed")
 
 
 def check_candidate_manifest_and_reviews():

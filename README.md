@@ -24,7 +24,7 @@ CLI 使用 Ruby 2.6+ 和标准库。获取 Skill 需要 Git，复跑实验和验
 
 两个最小输入从需求或诊断已经形成 `brief` 的时点开始。阶段入口返回 `tracks`，其中的 `invocation.path` 指向原始 `SKILL.md`，`resource_dir` 是其相对资源的起点。主 Agent 读取文件，按适用范围调用其中的方法，再提交包含阶段输出的 JSON 给 `finish`。完整交接及回退示例见 [执行说明](workflow-execution.md)。
 
-CLI 检查结构、必填字段和关联版本，按风险筛选分工，并根据验收结论路由。主 Agent 承担实际代理派发、代码修改、测试、证据判断和合并。Skill 绑定检查核对文件可读性。已有 Skill checkout 的版本检查由获取脚本完成。CLI 同时提供可选的 `--record-dir DIR` 自动留档每次 `enter`/`finish` 快照与回执、`candidate-manifest` / `--verify-candidate` 未提交候选文件指纹核对，以及 `verification_record.reviews` 评审执行者与候选指纹关联校验，用法见 [执行说明](workflow-execution.md)。
+CLI 检查结构、必填字段和关联版本，按风险筛选分工，并根据验收结论路由。主 Agent 承担实际代理派发、代码修改、测试、证据判断和合并。Skill 绑定检查核对文件可读性。已有 Skill checkout 的版本检查由获取脚本完成。CLI 同时提供可选的 `--record-dir DIR` 自动留档每次 `enter`/`finish` 快照与回执、`status --record-dir DIR` 只读汇总留档进度与待授权项、`candidate-manifest` / `--verify-candidate` 未提交候选文件指纹核对，以及 `verification_record.reviews` 评审执行者与候选指纹关联校验，用法见 [执行说明](workflow-execution.md)。
 
 ## 固定 Skill 来源
 

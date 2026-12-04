@@ -104,7 +104,11 @@ printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_h
 - 按序号递增的独立记录文件（如 `001-diagnose-enter.json`、`002-diagnose-finish.json`），内含 `seq`、UTC 时间戳 `recorded_at`、`command`、`playbook`、`step`、`ok`、`exit_code`、输入请求（或解析失败时的 `raw_request`）及完整回执 `receipt`。
 - 追加写入的索引 `index.jsonl`，每条记录摘要当前阶段结果、`verdict`、`next`、`invalidate` 或 `error`。
 
-因采用顺序编号，回退重进同一阶段不会覆盖早期轮次的输入与回执。
+因采用顺序编号，回退重进同一阶段不会覆盖早期轮次的输入与回执。可随时执行只读汇总命令查看任务当前进度、触发的条件 Skill、回退/失败计数、耗时与待授权项，且不修改目录内容：
+
+```sh
+./scripts/workflow_stage.rb status --record-dir .workflow-skills/<run-dir>
+```
 
 ### 未提交候选指纹与磁盘核对
 

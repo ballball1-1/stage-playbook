@@ -10,7 +10,8 @@ require "yaml"
 CONFIG_PATH = File.expand_path("../workflow-stage-config.yaml", __dir__)
 CONFIG_DIR = File.dirname(CONFIG_PATH)
 TERMINALS = %w[done halt].freeze
-USAGE = "usage: workflow_stage.rb validate | validate-skills | candidate-manifest [--base-dir DIR] FILE... | " \
+USAGE = "usage: workflow_stage.rb validate | validate-skills | status --record-dir DIR | " \
+        "candidate-manifest [--base-dir DIR] FILE... | " \
         "enter PLAYBOOK STEP [--record-dir DIR] [--verify-candidate] [--base-dir DIR] | " \
         "finish PLAYBOOK STEP [--record-dir DIR] [--verify-candidate] [--base-dir DIR]"
 
@@ -374,6 +375,148 @@ def record_stage_event(record_dir, command, name, step, request_parsed, request_
   File.open(File.join(record_dir, "index.jsonl"), "a") { |file| file.puts(JSON.generate(summary)) }
 end
 
+def parse_iso8601(value)
+  return nil unless value.is_a?(String) && !value.strip.empty?
+
+  Time.iso8601(value)
+rescue ArgumentError
+  nil
+end
+
+def summarize_record_dir(record_dir, config = nil)
+  check(File.directory?(record_dir), "record_dir is not a directory: #{record_dir}")
+  numbered = Dir.children(record_dir).each_with_object([]) do |entry, items|
+    match = entry.match(/\A(\d+)-.*\.json\z/)
+    next unless match
+
+    path = File.join(record_dir, entry)
+    next unless File.file?(path)
+
+    items << [match[1].to_i, entry, path]
+  end.sort_by { |seq, entry, _| [seq, entry] }
+  check(!numbered.empty?, "no stage records found in #{record_dir}")
+
+  records = numbered.map do |_, entry, path|
+    parsed = JSON.parse(File.read(path))
+    check(parsed.is_a?(Hash) && parsed["receipt"].is_a?(Hash), "invalid stage record: #{entry}")
+    parsed
+  end
+
+  playbook = nil
+  current_step = nil
+  next_step = nil
+  completed_steps = []
+  triggered_skills = []
+  latest_verdict = nil
+  latest_artifacts = {}
+  rollbacks = 0
+  failed_events = 0
+
+  records.each do |entry|
+    if entry["ok"] != true
+      failed_events += 1
+      next
+    end
+
+    playbook = entry["playbook"] if entry["playbook"].is_a?(String)
+    command = entry["command"]
+    step = entry["step"]
+    receipt = entry["receipt"]
+    request = entry["request"]
+    if request.is_a?(Hash) && request["artifacts"].is_a?(Hash)
+      latest_artifacts = request["artifacts"].dup
+    end
+
+    if command == "enter"
+      current_step = step
+      next_step = step
+      tracks = receipt["tracks"]
+      if tracks.is_a?(Array)
+        tracks.each do |track|
+          next unless track.is_a?(Hash)
+
+          if track["when"] != "always" && track["skill"].is_a?(String)
+            triggered_skills << track["skill"] unless triggered_skills.include?(track["skill"])
+          end
+          methods = track["methods"]
+          next unless methods.is_a?(Array)
+
+          methods.each do |method|
+            next unless method.is_a?(Hash) && method["skill"].is_a?(String)
+
+            triggered_skills << method["skill"] unless triggered_skills.include?(method["skill"])
+          end
+        end
+      end
+    elsif command == "finish"
+      current_step = step
+      next_step = receipt["next"]
+      latest_verdict = receipt["verdict"] if receipt.key?("verdict")
+      invalidated = receipt["invalidate"]
+      if invalidated.is_a?(Array) && !invalidated.empty?
+        rollbacks += 1
+        invalidated.each { |key| latest_artifacts.delete(key) }
+        playbook_steps = config.is_a?(Hash) ? config.dig("playbooks", playbook, "steps") : nil
+        target_order = playbook_steps.is_a?(Array) ? playbook_steps.index(next_step) : nil
+        if target_order
+          completed_steps.reject! do |done_step|
+            step_order = playbook_steps.index(done_step)
+            step_order && step_order >= target_order
+          end
+        else
+          target_index = completed_steps.index(next_step)
+          completed_steps = completed_steps.take(target_index) if target_index
+        end
+      else
+        completed_steps << step unless completed_steps.include?(step)
+      end
+    end
+  end
+
+  playbook ||= records.last["playbook"]
+  status = if next_step == "done"
+             "done"
+           elsif next_step == "halt"
+             "halted"
+           else
+             "in_progress"
+           end
+
+  started_at = records.first["recorded_at"]
+  updated_at = records.last["recorded_at"]
+  start_time = parse_iso8601(started_at)
+  end_time = parse_iso8601(updated_at)
+  elapsed_seconds = start_time && end_time ? [(end_time - start_time).round, 0].max : nil
+
+  candidate = latest_artifacts["candidate"]
+  candidate_revision = candidate.is_a?(Hash) ? candidate["revision"] : nil
+  delivery = latest_artifacts["delivery_record"]
+  delivery_status = delivery.is_a?(Hash) ? delivery["status"] : nil
+  pending_auths = delivery.is_a?(Hash) && delivery["pending_authorizations"].is_a?(Array) ?
+                    delivery["pending_authorizations"] : []
+  last_error = records.last["ok"] == true ? nil : records.last["receipt"]["error"]
+
+  {
+    playbook: playbook,
+    status: status,
+    current_step: current_step,
+    next_step: next_step,
+    completed_steps: completed_steps,
+    events_total: records.length,
+    failed_events: failed_events,
+    rollbacks: rollbacks,
+    started_at: started_at,
+    updated_at: updated_at,
+    elapsed_seconds: elapsed_seconds,
+    triggered_skills: triggered_skills,
+    candidate_revision: candidate_revision,
+    latest_verdict: latest_verdict,
+    delivery_status: delivery_status,
+    pending_authorizations: pending_auths,
+    last_error: last_error
+  }
+end
+
 def execute(config, command, name, step, request, options = {})
   stages = config.fetch("stages")
   playbook = config.fetch("playbooks").fetch(name)
@@ -489,6 +632,10 @@ begin
              calls = resolve_calls(specs.uniq { |spec| spec.fetch("skill") },
                                    config.fetch("skill_bindings", {}))
              { skills: calls.to_h { |call| [call.fetch("skill"), call.fetch("invocation").fetch("path")] } }
+           when "status"
+             check(positional.length == 1 && options.key?(:record_dir) &&
+                   !options.key?(:verify_candidate) && !options.key?(:base_dir), USAGE)
+             summarize_record_dir(options[:record_dir], config)
            when "candidate-manifest"
              check(!options.key?(:record_dir) && !options.key?(:verify_candidate), USAGE)
              build_candidate_manifest(positional.drop(1), options[:base_dir] || CONFIG_DIR)
