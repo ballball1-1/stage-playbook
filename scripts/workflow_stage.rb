@@ -171,15 +171,31 @@ def canonical_manifest_revision(file_sha256)
   "sha256:#{Digest::SHA256.hexdigest(payload)}"
 end
 
+def validate_canonical_relative_path(rel_path, label)
+  check(rel_path.is_a?(String) && !rel_path.strip.empty?, "#{label}: invalid file path")
+  segments = rel_path.split("/", -1)
+  valid_path = !rel_path.match?(/[\x00\r\n]/) &&
+               !Pathname.new(rel_path).absolute? &&
+               !rel_path.include?("\\") &&
+               segments.none? { |segment| segment.empty? || segment == "." || segment == ".." }
+  check(valid_path, "#{label}: path must be relative inside project: #{rel_path}")
+end
+
 def validate_file_sha256_map(map, label)
   check(map.is_a?(Hash) && !map.empty?, "#{label} must be a nonempty object")
   map.each do |rel_path, digest|
-    check(rel_path.is_a?(String) && !rel_path.strip.empty?, "#{label}: invalid file path")
-    check(!Pathname.new(rel_path).absolute? && !rel_path.include?("\\") && !rel_path.split("/").include?(".."),
-          "#{label}: path must be relative inside project: #{rel_path}")
+    validate_canonical_relative_path(rel_path, label)
     check(digest.is_a?(String) && digest.match?(/\A[0-9a-f]{64}\z/),
           "#{label}: invalid sha256 digest for #{rel_path}")
   end
+end
+
+def check_manifest_revision_consistency(file_sha256, candidate, message)
+  revision = candidate.fetch("revision")
+  return unless revision.is_a?(String) && revision.start_with?("sha256:")
+
+  expected_rev = canonical_manifest_revision(file_sha256)
+  check(revision == expected_rev, message)
 end
 
 def build_candidate_manifest(paths, base_dir)
@@ -190,12 +206,13 @@ def build_candidate_manifest(paths, base_dir)
   entries = {}
   paths.each do |input_path|
     check(input_path.is_a?(String) && !input_path.strip.empty?, "invalid candidate file path")
-    full = File.expand_path(input_path, base_real)
+    full = Pathname.new(input_path).absolute? ? input_path : File.join(base_real, input_path)
     check(File.file?(full) && File.readable?(full), "unreadable candidate file: #{input_path}")
     real = File.realpath(full)
     rel = Pathname.new(real).relative_path_from(base_pathname).to_s
     check(!rel.empty? && rel != "." && rel != ".." && !rel.start_with?("../"),
           "candidate file escapes base_dir: #{input_path}")
+    validate_canonical_relative_path(rel, "candidate.file_sha256")
     check(!entries.key?(rel), "duplicate candidate file: #{rel}")
     entries[rel] = Digest::SHA256.file(real).hexdigest
   end
@@ -206,6 +223,9 @@ end
 def verify_candidate_artifact(candidate, options)
   if candidate.key?("file_sha256")
     validate_file_sha256_map(candidate["file_sha256"], "candidate.file_sha256")
+    check_manifest_revision_consistency(
+      candidate["file_sha256"], candidate, "candidate: revision does not match file_sha256 manifest"
+    )
   end
   return unless options[:verify_candidate]
 
@@ -216,18 +236,13 @@ def verify_candidate_artifact(candidate, options)
   base_pathname = Pathname.new(base_real)
   file_sha256 = candidate.fetch("file_sha256")
   file_sha256.each do |rel_path, expected_digest|
-    full = File.expand_path(rel_path, base_real)
+    full = File.join(base_real, rel_path)
     check(File.file?(full) && File.readable?(full), "candidate: missing or unreadable file: #{rel_path}")
     real = File.realpath(full)
     rel = Pathname.new(real).relative_path_from(base_pathname).to_s
     check(rel != ".." && !rel.start_with?("../"), "candidate: file escapes base_dir: #{rel_path}")
     actual_digest = Digest::SHA256.file(real).hexdigest
     check(actual_digest == expected_digest, "candidate: file_sha256 mismatch for #{rel_path}")
-  end
-  revision = candidate.fetch("revision")
-  if revision.is_a?(String) && revision.start_with?("sha256:")
-    expected_rev = canonical_manifest_revision(file_sha256)
-    check(revision == expected_rev, "candidate: revision does not match file_sha256 manifest")
   end
 end
 
@@ -243,6 +258,11 @@ def validate_verification_record(record, candidate)
     if candidate.key?("file_sha256")
       check(record["candidate_file_sha256"] == candidate["file_sha256"],
             "verification_record: candidate_file_sha256 mismatch")
+    else
+      check_manifest_revision_consistency(
+        record["candidate_file_sha256"], candidate,
+        "verification_record: candidate_file_sha256 does not match candidate revision"
+      )
     end
   end
   return unless record.key?("reviews") && !record["reviews"].nil?
@@ -261,6 +281,11 @@ def validate_verification_record(record, candidate)
       if candidate.key?("file_sha256")
         check(review["candidate_file_sha256"] == candidate["file_sha256"],
               "verification_record: review candidate_file_sha256 mismatch")
+      else
+        check_manifest_revision_consistency(
+          review["candidate_file_sha256"], candidate,
+          "verification_record: review candidate_file_sha256 does not match candidate revision"
+        )
       end
     end
     if review.key?("track") && !review["track"].nil?
@@ -294,6 +319,11 @@ def validate_delivery_record(record, candidate)
     if candidate.key?("file_sha256")
       check(record["candidate_file_sha256"] == candidate["file_sha256"],
             "delivery_record: candidate_file_sha256 mismatch")
+    else
+      check_manifest_revision_consistency(
+        record["candidate_file_sha256"], candidate,
+        "delivery_record: candidate_file_sha256 does not match candidate revision"
+      )
     end
   end
 end

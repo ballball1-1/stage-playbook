@@ -674,6 +674,18 @@ def check_candidate_manifest_and_reviews():
         invoke("candidate-manifest", "--base-dir", str(base), "../outside.txt", error="escapes base_dir")
         invoke("candidate-manifest", "--base-dir", str(base), "README.md", "./README.md", error="duplicate candidate file")
 
+        # Literal '~' directory inside base_dir must not expand to HOME, and backslash filenames are rejected consistently.
+        tilde_file = base / "~/t.txt"
+        tilde_file.parent.mkdir()
+        tilde_file.write_text("tilde\n", encoding="utf-8")
+        tilde_manifest = invoke("candidate-manifest", "--base-dir", str(base), "~/t.txt")
+        assert list(tilde_manifest["file_sha256"].keys()) == ["~/t.txt"], tilde_manifest
+        tilde_state = {**state, "artifacts": {**artifacts, "candidate": {"revision": tilde_manifest["revision"], "file_sha256": tilde_manifest["file_sha256"]}}}
+        invoke("enter", "feature", "verify", "--verify-candidate", "--base-dir", str(base), state=tilde_state)
+        backslash_file = base / "foo\\bar.txt"
+        backslash_file.write_text("bs\n", encoding="utf-8")
+        invoke("candidate-manifest", "--base-dir", str(base), "foo\\bar.txt", error="path must be relative inside project")
+
         artifacts["candidate"] = {
             "revision": m1["revision"],
             "file_sha256": m1["file_sha256"],
@@ -697,16 +709,25 @@ def check_candidate_manifest_and_reviews():
         invoke("finish", "feature", "implement", "--verify-candidate", "--base-dir", str(base),
                state={**state, "artifacts": {**artifacts, "candidate": custom_candidate}})
 
-        # Tampered sha256 revision fails manifest check.
+        # Tampered sha256 revision fails manifest check both with and without --verify-candidate.
         tampered_rev = {**artifacts["candidate"], "revision": "sha256:" + "0" * 64}
+        invoke("finish", "feature", "implement",
+               state={**state, "artifacts": {**artifacts, "candidate": tampered_rev}},
+               error="revision does not match file_sha256 manifest")
+        invoke("enter", "feature", "verify",
+               state={**state, "artifacts": {**artifacts, "candidate": tampered_rev}},
+               error="revision does not match file_sha256 manifest")
         invoke("enter", "feature", "verify", "--verify-candidate", "--base-dir", str(base),
                state={**state, "artifacts": {**artifacts, "candidate": tampered_rev}},
                error="revision does not match file_sha256 manifest")
 
-        # Invalid file_sha256 structure is rejected even without --verify-candidate.
+        # Invalid or non-canonical file_sha256 paths are rejected even without --verify-candidate.
+        for bad_path in ("../x", ".", "./README.md", "scripts//tool.sh", "README.md/", "a\nb", "a\rb", "a\x00b"):
+            invoke("enter", "feature", "verify",
+                   state={**state, "artifacts": {**artifacts, "candidate": {"revision": "v1", "file_sha256": {bad_path: "0" * 64}}}},
+                   error="path must be relative inside project")
         invoke("enter", "feature", "verify",
-               state={**state, "artifacts": {**artifacts, "candidate": {"revision": "v1", "file_sha256": {"../x": "0" * 64}}}},
-               error="path must be relative inside project")
+               state={**state, "artifacts": {**artifacts, "candidate": {"revision": "v1", "file_sha256": {"dir with space/file name.txt": "0" * 64}}}})
         invoke("enter", "feature", "verify",
                state={**state, "artifacts": {**artifacts, "candidate": {"revision": "v1", "file_sha256": {"README.md": "not-hex"}}}},
                error="invalid sha256 digest")
@@ -773,6 +794,24 @@ def check_candidate_manifest_and_reviews():
             "finish", "feature", "deliver",
             state={**state, "artifacts": {**artifacts, "verification_record": verification, "delivery_record": bad_delivery_files}},
             error="delivery_record: candidate_file_sha256 mismatch",
+        )
+
+        # Even when candidate omits file_sha256, records carrying candidate_file_sha256 must match a sha256: revision.
+        rev_only_candidate = {"revision": m1["revision"]}
+        invoke(
+            "finish", "feature", "verify",
+            state={**state, "artifacts": {**artifacts, "candidate": rev_only_candidate, "verification_record": {**verification, "candidate_file_sha256": {"README.md": "0" * 64}}}},
+            error="verification_record: candidate_file_sha256 does not match candidate revision",
+        )
+        invoke(
+            "finish", "feature", "verify",
+            state={**state, "artifacts": {**artifacts, "candidate": rev_only_candidate, "verification_record": {**verification, "reviews": [{**verification["reviews"][0], "candidate_file_sha256": {"README.md": "0" * 64}}]}}},
+            error="verification_record: review candidate_file_sha256 does not match candidate revision",
+        )
+        invoke(
+            "finish", "feature", "deliver",
+            state={**state, "artifacts": {**artifacts, "candidate": rev_only_candidate, "verification_record": verification, "delivery_record": bad_delivery_files}},
+            error="delivery_record: candidate_file_sha256 does not match candidate revision",
         )
 
         # Stale review revision or mismatched file_sha256 is rejected.

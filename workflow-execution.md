@@ -116,7 +116,7 @@ printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_h
 
 输出形如 `{"ok":true,"revision":"sha256:...","file_sha256":{"README.md":"...","scripts/fetch-skills.sh":"..."}}`（可加 `--base-dir DIR` 指定基准目录，默认项目根目录）。其中 `revision` 是按路径排序后的 `sha256  path\n` 清单的 SHA-256。
 
-若 `candidate` 附带 `file_sha256`，CLI 会校验其相对路径与哈希格式。在涉及 `candidate` 的步骤（`finish implement`、`finish fix`、`enter verify`、`finish verify`、`enter deliver`、`finish deliver`）附加 `--verify-candidate`（可配合 `--base-dir DIR`）时，CLI 会核对磁盘文件当前内容与 `file_sha256` 一致，并在 `revision` 以 `sha256:` 开头时核对清单摘要一致。仅提供字符串 `candidate.revision` 的旧调用方式继续有效。
+若 `candidate` 附带 `file_sha256`，CLI 会校验其规范相对路径、哈希格式，并在 `revision` 以 `sha256:` 开头时始终核对清单摘要一致（即使未传 `--verify-candidate`；`verification_record`、`reviews` 与 `delivery_record` 附带的 `candidate_file_sha256` 同样校验一致）。在涉及 `candidate` 的步骤（`finish implement`、`finish fix`、`enter verify`、`finish verify`、`enter deliver`、`finish deliver`）附加 `--verify-candidate`（可配合 `--base-dir DIR`）时，CLI 会进一步核对磁盘文件当前内容与 `file_sha256` 一致。仅提供字符串 `candidate.revision` 的旧调用方式继续有效。
 
 ### 评审与验收记录的执行者与候选指纹
 
