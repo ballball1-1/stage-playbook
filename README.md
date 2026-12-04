@@ -84,7 +84,7 @@ python3 -B scripts/check-workflow.py
 
 ## 目录
 
-- [AGENTS.md](AGENTS.md) · 单命令本地验证入口、可逆自治边界与不可逆动作审批守则
+- [AGENTS.md](AGENTS.md) · 单命令本地验证入口、可逆自治边界与不可逆动作审批守则（[.github/workflows/ci.yml](.github/workflows/ci.yml) 在无依赖预检与抓取后复用 `scripts/verify-local.sh`）
 - [workflow-stage-config.yaml](workflow-stage-config.yaml) · 两条路线、共用阶段和 Skill 绑定
 - [workflow-execution.md](workflow-execution.md) · CLI 输入、交接与回退协议
 - [examples/](examples/) · 两条路线的起步输入

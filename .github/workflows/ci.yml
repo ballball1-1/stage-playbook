@@ -23,7 +23,9 @@ jobs:
           git --version
 
       - name: Check shell script syntax
-        run: sh -n scripts/fetch-skills.sh
+        run: |
+          sh -n scripts/fetch-skills.sh
+          sh -n scripts/verify-local.sh
 
       - name: Validate config and run offline audit without Skill checkouts
         run: |
@@ -33,14 +35,5 @@ jobs:
       - name: Fetch pinned upstream Skills over HTTPS
         run: ./scripts/fetch-skills.sh
 
-      - name: Verify read-only Skill checkout preflight
-        run: ./scripts/fetch-skills.sh --check
-
-      - name: Validate Skill bindings
-        run: ./scripts/workflow_stage.rb validate-skills
-
-      - name: Run workflow integration checks
-        run: python3 -B scripts/check-workflow.py
-
-      - name: Run historical experiment audit with Skill verification
-        run: python3 -B workflow-experiment/audit.py --check-skills
+      - name: Run unified verification suite
+        run: ./scripts/verify-local.sh
