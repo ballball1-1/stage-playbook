@@ -17,6 +17,7 @@ CLI 使用 Ruby 2.6+ 和标准库。获取 Skill 需要 Git，复跑实验和验
 ./scripts/workflow_stage.rb validate
 ./scripts/fetch-skills.sh
 ./scripts/workflow_stage.rb validate-skills
+./scripts/verify-local.sh
 ./scripts/workflow_stage.rb enter feature plan < examples/feature-plan.json
 ./scripts/workflow_stage.rb enter bug_fix plan < examples/bug-fix-plan.json
 ```
@@ -83,6 +84,7 @@ python3 -B scripts/check-workflow.py
 
 ## 目录
 
+- [AGENTS.md](AGENTS.md) · 单命令本地验证入口、可逆自治边界与不可逆动作审批守则
 - [workflow-stage-config.yaml](workflow-stage-config.yaml) · 两条路线、共用阶段和 Skill 绑定
 - [workflow-execution.md](workflow-execution.md) · CLI 输入、交接与回退协议
 - [examples/](examples/) · 两条路线的起步输入
