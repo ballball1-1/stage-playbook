@@ -15,6 +15,7 @@ STAGE_SKILLS = {
     "diagnose": "superpowers/systematic-debugging",
     "implement": "addyosmani/incremental-implementation",
     "fix": "superpowers/test-driven-development",
+    "deliver": "superpowers/finishing-a-development-branch",
 }
 
 
@@ -131,6 +132,14 @@ def check_invalid_triggers():
         ("when: performance_benchmark", "when: unknown_benchmark", "feature: missing triggers: unknown_benchmark"),
         ("when: impact_boundary", "when: unknown_impact", "feature: missing triggers: unknown_impact"),
         ("when: adversarial_review", "when: unknown_adversarial", "feature: missing triggers: unknown_adversarial"),
+        ("      security_hardening: [security_sensitive]\n", "", "missing triggers: security_hardening"),
+        ("      performance_tuning: [performance_optimization]\n", "", "missing triggers: performance_tuning"),
+        ("      frontend_ui: [frontend_ui]\n", "", "missing triggers: frontend_ui"),
+        ("when: pr_preparation", "when: unknown_pr_prep", "feature: missing triggers: unknown_pr_prep"),
+        ("when: ci_failure", "when: unknown_ci_failure", "feature: missing triggers: unknown_ci_failure"),
+        ("when: merge_conflict", "when: unknown_merge_conflict", "feature: missing triggers: unknown_merge_conflict"),
+        ("when: production_launch", "when: unknown_launch", "feature: missing triggers: unknown_launch"),
+        ("when: migration_rollout", "when: unknown_migration", "feature: missing triggers: unknown_migration"),
     ]
     with TemporaryDirectory() as directory:
         root = Path(directory)
@@ -138,9 +147,211 @@ def check_invalid_triggers():
         cli.parent.mkdir()
         copyfile(CLI, cli)
         for old, new, error in cases:
-            assert original.count(old) == 1, old
-            (root / "workflow-stage-config.yaml").write_text(original.replace(old, new), encoding="utf-8")
+            assert original.count(old) >= 1, old
+            (root / "workflow-stage-config.yaml").write_text(original.replace(old, new, 1), encoding="utf-8")
             invoke("validate", cli=cli, error=error)
+
+
+def check_config_compatibility_and_sequence_validation():
+    original = (ROOT / "workflow-stage-config.yaml").read_text(encoding="utf-8")
+    recorded = (ROOT / "workflow-experiment/recorded-stage-config.yaml").read_text(encoding="utf-8")
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        cli = root / "scripts/workflow_stage.rb"
+        cli.parent.mkdir()
+        copyfile(CLI, cli)
+
+        # Legacy config ending at verify with pass -> done must remain 100% compatible.
+        (root / "workflow-stage-config.yaml").write_text(recorded, encoding="utf-8")
+        assert invoke("validate", cli=cli)["playbooks"] == ["feature", "bug_fix"]
+        legacy_state = json.loads((ROOT / "examples/feature-plan.json").read_text(encoding="utf-8"))
+        legacy_artifacts = legacy_state["artifacts"]
+        legacy_artifacts["plan_record"] = {
+            "brief_revision": legacy_artifacts["brief"]["revision"],
+            "tasks": ["T1"],
+            "acceptance_mapping": legacy_artifacts["brief"]["acceptance"],
+            "unresolved": [],
+        }
+        legacy_artifacts["candidate"] = {"revision": "legacy-v1"}
+        legacy_artifacts["verification_record"] = {
+            "candidate_revision": "legacy-v1",
+            "acceptance_results": {"F1": "pass"},
+            "findings": [],
+            "verdict": "pass",
+        }
+        legacy_pass = invoke("finish", "feature", "verify", state=legacy_state, cli=cli)
+        assert legacy_pass["next"] == "done" and legacy_pass["invalidate"] == [], legacy_pass
+        legacy_artifacts["verification_record"]["verdict"] = "implementation_gap"
+        legacy_rollback = invoke("finish", "feature", "verify", state=legacy_state, cli=cli)
+        assert legacy_rollback["next"] == "implement" and legacy_rollback["invalidate"] == [
+            "candidate", "verification_record"
+        ], legacy_rollback
+
+        # Legacy config with pass -> deliver (when deliver not in steps) must be rejected.
+        (root / "workflow-stage-config.yaml").write_text(
+            recorded.replace("pass: done", "pass: deliver", 1), encoding="utf-8"
+        )
+        invoke("validate", cli=cli, error="feature: pass must route to done and blocked to halt")
+
+        # Invalid step sequences, on_verify routes, rollback targets and deliver inputs must be rejected.
+        bad_configs = [
+            (
+                "    steps: [design, plan, implement, verify, deliver]\n",
+                "    steps: [design, plan, implement, verify, extra]\n",
+                "feature: invalid step sequence",
+            ),
+            (
+                "    steps: [design, plan, implement, verify, deliver]\n",
+                "    steps: [design, plan, implement, verify, deliver, extra]\n",
+                "feature: invalid step sequence",
+            ),
+            (
+                "      pass: deliver\n",
+                "      pass: done\n",
+                "feature: pass must route to deliver and blocked to halt",
+            ),
+            (
+                "      implementation_gap: implement\n",
+                "      implementation_gap: verify\n",
+                "feature/implementation_gap: invalid rollback target verify",
+            ),
+            (
+                "      implementation_gap: implement\n",
+                "      implementation_gap: deliver\n",
+                "feature/implementation_gap: invalid rollback target deliver",
+            ),
+            (
+                "    inputs: [brief, plan_record, candidate, verification_record]\n",
+                "    inputs: [brief, plan_record, candidate]\n",
+                "deliver stage must consume candidate and verification_record",
+            ),
+        ]
+        for old, new, error in bad_configs:
+            assert original.count(old) >= 1, old
+            (root / "workflow-stage-config.yaml").write_text(original.replace(old, new, 1), encoding="utf-8")
+            invoke("validate", cli=cli, error=error)
+    print("config compatibility: legacy verify->done parity and invalid sequence/route rejections passed")
+
+
+def check_implementation_methods(scenario, step, state, skills):
+    sec_ref = "addyosmani/security-and-hardening"
+    perf_ref = "addyosmani/performance-optimization"
+    ui_ref = "addyosmani/frontend-ui-engineering"
+    unrelated = [
+        "unrelated",
+        "time_boundary",
+        "shared_boundary",
+        "architecture_boundary",
+        "api_contract",
+        "performance_benchmark",
+        "adversarial_review",
+        "pr_review_prep",
+        "ci_failure",
+        "merge_conflict",
+        "production_launch",
+        "deprecation_migration",
+    ]
+    cases = [
+        ([], []),
+        (unrelated, []),
+        (["security_sensitive"], [sec_ref]),
+        (["performance_optimization"], [perf_ref]),
+        (["frontend_ui"], [ui_ref]),
+        (["security_sensitive", "performance_optimization"], [sec_ref, perf_ref]),
+        (["security_sensitive", "frontend_ui"], [sec_ref, ui_ref]),
+        (["security_sensitive", "performance_optimization", "frontend_ui"], [sec_ref, perf_ref, ui_ref]),
+    ]
+    expected_track_id = {"implement": "implement_slices", "fix": "fix_with_regression_test"}[step]
+    for risks, expected_methods in cases:
+        tracks = invoke("enter", scenario, step, state={**state, "risks": risks})["tracks"]
+        assert len(tracks) == 1 and tracks[0]["id"] == expected_track_id, (risks, tracks)
+        methods = tracks[0].get("methods", [])
+        assert [method["skill"] for method in methods] == expected_methods, (risks, methods)
+        for method in methods:
+            ref = method["skill"]
+            assert method["scope"] and method["returns"], method
+            path = Path(method["invocation"]["path"])
+            assert path == Path(skills[ref])
+            assert path.parent == Path(method["invocation"]["resource_dir"])
+            assert f'\nname: {ref.split("/")[1]}\n' in path.read_text(encoding="utf-8")
+            assert method.get("resources"), method
+            for resource in method["resources"]:
+                assert (path.parent / resource).read_text(encoding="utf-8").strip(), (ref, resource)
+
+    for ref, trigger_risk in [
+        (sec_ref, "security_sensitive"),
+        (perf_ref, "performance_optimization"),
+        (ui_ref, "frontend_ui"),
+    ]:
+        unusable = {"skill_bindings": {ref: "missing/SKILL.md"}}
+        invoke("enter", scenario, step, state={**state, **unusable, "risks": []})
+        invoke("enter", scenario, step, state={**state, **unusable, "risks": [trigger_risk]},
+               error="unreadable SKILL.md")
+
+
+def check_deliver_methods(scenario, state, skills):
+    pr_ref = "pstack/make-pr-easy-to-review"
+    ci_ref = "pstack/fix-ci"
+    conflict_ref = "pstack/fix-merge-conflicts"
+    launch_ref = "addyosmani/shipping-and-launch"
+    migration_ref = "addyosmani/deprecation-and-migration"
+    unrelated = [
+        "unrelated",
+        "security_sensitive",
+        "performance_optimization",
+        "performance_benchmark",
+        "frontend_ui",
+        "public_contract",
+        "architecture_boundary",
+        "adversarial_review",
+    ]
+    cases = [
+        ([], []),
+        (unrelated, []),
+        (["pr_review_prep"], [pr_ref]),
+        (["ci_failure"], [ci_ref]),
+        (["merge_conflict"], [conflict_ref]),
+        (["production_launch"], [launch_ref]),
+        (["deprecation_migration"], [migration_ref]),
+        (["pr_review_prep", "ci_failure"], [pr_ref, ci_ref]),
+        (["production_launch", "deprecation_migration"], [launch_ref, migration_ref]),
+        (
+            ["pr_review_prep", "ci_failure", "merge_conflict", "production_launch", "deprecation_migration"],
+            [pr_ref, ci_ref, conflict_ref, launch_ref, migration_ref],
+        ),
+    ]
+    for risks, expected_methods in cases:
+        tracks = invoke("enter", scenario, "deliver", state={**state, "risks": risks})["tracks"]
+        assert len(tracks) == 1 and tracks[0]["id"] == "finalize_delivery", (risks, tracks)
+        assert tracks[0]["skill"] == STAGE_SKILLS["deliver"]
+        methods = tracks[0].get("methods", [])
+        assert [method["skill"] for method in methods] == expected_methods, (risks, methods)
+        for method in methods:
+            ref = method["skill"]
+            assert method["scope"] and method["returns"], method
+            path = Path(method["invocation"]["path"])
+            assert path == Path(skills[ref])
+            assert path.parent == Path(method["invocation"]["resource_dir"])
+            assert f'\nname: {ref.split("/")[1]}\n' in path.read_text(encoding="utf-8")
+            if ref == ci_ref:
+                assert method["resources"] == [
+                    "scripts/diagnostics.mjs",
+                    "../poteto-mode/references/cloud-session-pr-reads.md",
+                ], method
+            for resource in method.get("resources", []):
+                assert (path.parent / resource).read_text(encoding="utf-8").strip(), (ref, resource)
+
+    for ref, trigger_risk in [
+        (pr_ref, "pr_review_prep"),
+        (ci_ref, "ci_failure"),
+        (conflict_ref, "merge_conflict"),
+        (launch_ref, "production_launch"),
+        (migration_ref, "deprecation_migration"),
+    ]:
+        unusable = {"skill_bindings": {ref: "missing/SKILL.md"}}
+        invoke("enter", scenario, "deliver", state={**state, **unusable, "risks": []})
+        invoke("enter", scenario, "deliver", state={**state, **unusable, "risks": [trigger_risk]},
+               error="unreadable SKILL.md")
 
 
 def check_verify_methods(scenario, state, skills):
@@ -148,7 +359,18 @@ def check_verify_methods(scenario, state, skills):
     impact = ["affected_callers", "public_contract", "compatibility", "shared_boundary"]
     adversarial = ["adversarial_review", "security_sensitive"]
     benchmark = "performance_benchmark"
-    unrelated = ["unrelated", "architecture_boundary", "api_contract"]
+    perf_opt = "performance_optimization"
+    unrelated = [
+        "unrelated",
+        "architecture_boundary",
+        "api_contract",
+        "frontend_ui",
+        "pr_review_prep",
+        "ci_failure",
+        "merge_conflict",
+        "production_launch",
+        "deprecation_migration",
+    ]
 
     blast_ref = "pstack/blast-radius"
     interrogate_ref = "pstack/interrogate"
@@ -159,7 +381,9 @@ def check_verify_methods(scenario, state, skills):
         (unrelated, [], False, []),
         ([review_only], [], True, []),
         ([benchmark], [benchmark_ref], False, []),
+        ([perf_opt], [benchmark_ref], False, []),
         ([review_only, benchmark], [benchmark_ref], True, []),
+        ([review_only, perf_opt], [benchmark_ref], True, []),
     ]
     cases += [([label], [], True, [blast_ref]) for label in impact]
     cases += [([label], [], True, [interrogate_ref]) for label in adversarial]
@@ -215,8 +439,21 @@ def check_verify_methods(scenario, state, skills):
         invoke("enter", scenario, "verify", state={**state, **unusable, "risks": trigger_risks},
                error="unreadable SKILL.md")
 
-    for non_plan_risk in ["affected_callers", "adversarial_review", "security_sensitive", "performance_benchmark",
-                          "architecture_boundary", "api_contract"]:
+    for non_plan_risk in [
+        "affected_callers",
+        "adversarial_review",
+        "security_sensitive",
+        "performance_benchmark",
+        "performance_optimization",
+        "frontend_ui",
+        "architecture_boundary",
+        "api_contract",
+        "pr_review_prep",
+        "ci_failure",
+        "merge_conflict",
+        "production_launch",
+        "deprecation_migration",
+    ]:
         plan = invoke("enter", scenario, "plan", state={**state, "risks": [non_plan_risk]})
         assert [track["id"] for track in plan["tracks"]] == ["breakdown"], (non_plan_risk, plan)
 
@@ -256,6 +493,7 @@ def check_route(scenario, first, implementation, example, skills):
     assert invoke("finish", scenario, "plan", state=state)["next"] == implementation
     invoke("enter", scenario, implementation, state=empty, error="missing artifact: plan_record")
     implementation_track = check_default_track(scenario, implementation, state, ["plan_record"], "candidate")
+    check_implementation_methods(scenario, implementation, state, skills)
     invoke("finish", scenario, implementation, state=state, error="missing artifact: candidate")
 
     artifacts["candidate"] = {"revision": "candidate-v1"}
@@ -283,10 +521,10 @@ def check_route(scenario, first, implementation, example, skills):
     invoke("finish", scenario, "verify", state=state, error="unknown verdict")
 
     routes = {
-        "pass": ("done", []),
-        "implementation_gap": (implementation, ["candidate", "verification_record"]),
-        "plan_gap": ("plan", ["plan_record", "candidate", "verification_record"]),
-        "brief_gap": (first, ["brief", "plan_record", "candidate", "verification_record"]),
+        "pass": ("deliver", []),
+        "implementation_gap": (implementation, ["candidate", "verification_record", "delivery_record"]),
+        "plan_gap": ("plan", ["plan_record", "candidate", "verification_record", "delivery_record"]),
+        "brief_gap": (first, ["brief", "plan_record", "candidate", "verification_record", "delivery_record"]),
         "blocked": ("halt", []),
     }
     for verdict, (target, invalidated) in routes.items():
@@ -296,7 +534,51 @@ def check_route(scenario, first, implementation, example, skills):
         if invalidated:
             remaining = {key: value for key, value in artifacts.items() if key not in invalidated}
             invoke("enter", scenario, target, state={**state, "artifacts": remaining})
-    print(f"{scenario}: all four stages, conditional review methods, error exits and five verify routes passed")
+
+    # Guardrails on deliver entry and exit: require passing verification for the current candidate.
+    no_verify_state = {**state, "artifacts": {k: v for k, v in artifacts.items() if k != "verification_record"}}
+    invoke("enter", scenario, "deliver", state=no_verify_state, error="missing artifact: verification_record")
+
+    for non_pass in ("implementation_gap", "plan_gap", "brief_gap", "blocked"):
+        verification["verdict"] = non_pass
+        invoke("enter", scenario, "deliver", state=state, error="deliver requires verification_record verdict pass")
+        invoke("finish", scenario, "deliver", state=state, error="deliver requires verification_record verdict pass")
+
+    verification["verdict"] = "pass"
+    verification["candidate_revision"] = "stale"
+    invoke("enter", scenario, "deliver", state=state, error="stale candidate revision")
+    invoke("finish", scenario, "deliver", state=state, error="stale candidate revision")
+    verification["candidate_revision"] = artifacts["candidate"]["revision"]
+
+    deliver_track = check_default_track(
+        scenario, "deliver", state, ["brief", "plan_record", "candidate", "verification_record"], "delivery_record"
+    )
+    assert deliver_track["invocation"]["path"] == skills[deliver_track["skill"]]
+    check_deliver_methods(scenario, state, skills)
+
+    invoke("finish", scenario, "deliver", state=state, error="missing artifact: delivery_record")
+    delivery = {
+        "candidate_revision": "stale",
+        "status": "local_ready",
+        "actions": ["verified clean working tree and prepared local summary"],
+        "pending_authorizations": ["git push", "open PR"],
+    }
+    artifacts["delivery_record"] = delivery
+    invoke("finish", scenario, "deliver", state=state, error="delivery_record: stale candidate revision")
+    delivery["candidate_revision"] = artifacts["candidate"]["revision"]
+    delivery["status"] = "   "
+    invoke("finish", scenario, "deliver", state=state, error="delivery_record: status must be a nonempty string")
+    delivery["status"] = "local_ready"
+    delivery["actions"] = "not-a-list"
+    invoke("finish", scenario, "deliver", state=state, error="delivery_record: actions must be an array")
+    delivery["actions"] = ["verified clean working tree and prepared local summary"]
+    delivery["pending_authorizations"] = "not-a-list"
+    invoke("finish", scenario, "deliver", state=state, error="delivery_record: pending_authorizations must be an array")
+    delivery["pending_authorizations"] = ["git push", "open PR"]
+
+    deliver_finish = invoke("finish", scenario, "deliver", state=state)
+    assert deliver_finish["next"] == "done" and deliver_finish["invalidate"] == [], deliver_finish
+    print(f"{scenario}: all five stages, conditional methods, deliver guardrails and verify routes passed")
 
 
 def check_record_dir():
@@ -461,7 +743,37 @@ def check_candidate_manifest_and_reviews():
         baseline_vf = invoke("finish", "feature", "verify", state=verify_state)
         verified_vf = invoke("finish", "feature", "verify", "--verify-candidate", "--base-dir", str(base),
                              state=verify_state)
-        assert verified_vf == baseline_vf and verified_vf["next"] == "done"
+        assert verified_vf == baseline_vf and verified_vf["next"] == "deliver"
+
+        # Deliver step also supports --verify-candidate and delivery_record.candidate_file_sha256 check.
+        baseline_deliver_enter = invoke("enter", "feature", "deliver", state=verify_state)
+        verified_deliver_enter = invoke(
+            "enter", "feature", "deliver", "--verify-candidate", "--base-dir", str(base),
+            state=verify_state,
+        )
+        assert verified_deliver_enter == baseline_deliver_enter
+
+        delivery = {
+            "candidate_revision": m1["revision"],
+            "candidate_file_sha256": m1["file_sha256"],
+            "status": "local_ready",
+            "actions": ["prepared local delivery checklist"],
+            "pending_authorizations": ["git push"],
+        }
+        deliver_state = {**state, "artifacts": {**artifacts, "verification_record": verification, "delivery_record": delivery}}
+        baseline_df = invoke("finish", "feature", "deliver", state=deliver_state)
+        verified_df = invoke(
+            "finish", "feature", "deliver", "--verify-candidate", "--base-dir", str(base),
+            state=deliver_state,
+        )
+        assert verified_df == baseline_df and verified_df["next"] == "done"
+
+        bad_delivery_files = {**delivery, "candidate_file_sha256": {"README.md": "0" * 64}}
+        invoke(
+            "finish", "feature", "deliver",
+            state={**state, "artifacts": {**artifacts, "verification_record": verification, "delivery_record": bad_delivery_files}},
+            error="delivery_record: candidate_file_sha256 mismatch",
+        )
 
         # Stale review revision or mismatched file_sha256 is rejected.
         stale_review = {**verification, "reviews": [{**verification["reviews"][0], "candidate_revision": "sha256:" + "1" * 64}]}
@@ -482,10 +794,12 @@ def check_candidate_manifest_and_reviews():
                state={**state, "artifacts": {**artifacts, "verification_record": missing_exec}},
                error="missing executor")
 
-        # Modifying a candidate file on disk causes --verify-candidate to fail.
+        # Modifying a candidate file on disk causes --verify-candidate to fail on verify and deliver.
         (base / "README.md").write_text("modified\n", encoding="utf-8")
         invoke("enter", "feature", "verify", "--verify-candidate", "--base-dir", str(base),
                state=state, error="file_sha256 mismatch for README.md")
+        invoke("enter", "feature", "deliver", "--verify-candidate", "--base-dir", str(base),
+               state=verify_state, error="file_sha256 mismatch for README.md")
     print("candidate-manifest & reviews: fingerprinting, on-disk verification and review receipts passed")
 
 
@@ -560,15 +874,24 @@ def main():
         "pstack/benchmark-checklist": "SKILL.md",
         "pstack/blast-radius": "scripts/impact.py",
         "pstack/interrogate": "SKILL.md",
+        "pstack/make-pr-easy-to-review": "SKILL.md",
+        "pstack/fix-ci": "scripts/diagnostics.mjs",
+        "pstack/fix-merge-conflicts": "SKILL.md",
         "mattpocock/grill-with-docs": "SKILL.md",
         "addyosmani/api-and-interface-design": "SKILL.md",
         "addyosmani/incremental-implementation": "references/shared/definition-of-done.md",
+        "addyosmani/security-and-hardening": "references/hardening-patterns.md",
+        "addyosmani/performance-optimization": "references/optimization-patterns.md",
+        "addyosmani/frontend-ui-engineering": "references/shared/accessibility-checklist.md",
+        "addyosmani/shipping-and-launch": "references/shared/definition-of-done.md",
+        "addyosmani/deprecation-and-migration": "SKILL.md",
         "addyosmani/planning-and-task-breakdown": "references/shared/definition-of-done.md",
         "addyosmani/test-driven-development": "references/shared/testing-patterns.md",
         "superpowers/subagent-driven-development": "task-reviewer-prompt.md",
         "superpowers/systematic-debugging": "root-cause-tracing.md",
         "superpowers/test-driven-development": "writing-good-tests.md",
         "superpowers/verification-before-completion": "SKILL.md",
+        "superpowers/finishing-a-development-branch": "SKILL.md",
     }
     assert set(skills) == set(resources)
     for reference, resource in resources.items():
@@ -581,6 +904,7 @@ def main():
     check_route("bug_fix", "diagnose", "fix", "bug-fix-plan.json", skills)
     check_conditional_tracks(skills)
     check_invalid_triggers()
+    check_config_compatibility_and_sequence_validation()
     check_record_dir()
     check_candidate_manifest_and_reviews()
     check_fetch_skills_status_error()

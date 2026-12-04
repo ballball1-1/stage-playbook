@@ -49,7 +49,12 @@ def validate_config(config)
   end
   config.fetch("playbooks").each do |name, playbook|
     steps = playbook.fetch("steps")
-    check(steps.uniq == steps && steps.last == "verify", "#{name}: invalid step sequence")
+    verify_index = steps.index("verify")
+    post_verify = verify_index ? steps[verify_index + 1] : nil
+    valid_sequence = steps.uniq == steps && verify_index && verify_index > 0 &&
+                     (verify_index == steps.length - 1 ||
+                      (verify_index == steps.length - 2 && post_verify == "deliver"))
+    check(valid_sequence, "#{name}: invalid step sequence")
     check((steps & TERMINALS).empty?, "#{name}: reserved step name")
     triggers = playbook.fetch("triggers", {})
     check(triggers.is_a?(Hash), "#{name}: triggers must be an object")
@@ -77,15 +82,24 @@ def validate_config(config)
       available << output
     end
 
+    if post_verify == "deliver"
+      deliver_stage = stages["deliver"]
+      check(deliver_stage, "#{name}: deliver step requires stages.deliver")
+      deliver_inputs = deliver_stage.fetch("inputs")
+      check(deliver_inputs.include?("candidate") && deliver_inputs.include?("verification_record"),
+            "#{name}: deliver stage must consume candidate and verification_record")
+    end
+
     routes = playbook.fetch("on_verify")
     check(routes.keys.sort == stages.fetch("verify").fetch("outcomes").sort,
           "#{name}: verify routes must cover exactly the configured outcomes")
-    check(routes["pass"] == "done" && routes["blocked"] == "halt",
-          "#{name}: pass must route to done and blocked to halt")
+    expected_pass = post_verify || "done"
+    check(routes["pass"] == expected_pass && routes["blocked"] == "halt",
+          "#{name}: pass must route to #{expected_pass} and blocked to halt")
     routes.each do |outcome, target|
       next if %w[pass blocked].include?(outcome)
 
-      check(steps[0...-1].include?(target), "#{name}/#{outcome}: invalid rollback target #{target}")
+      check(steps[0...verify_index].include?(target), "#{name}/#{outcome}: invalid rollback target #{target}")
     end
   end
 end
@@ -265,6 +279,25 @@ def validate_verification_record(record, candidate)
   end
 end
 
+def validate_delivery_record(record, candidate)
+  check(record.fetch("candidate_revision") == candidate.fetch("revision"),
+        "delivery_record: stale candidate revision")
+  status = record.fetch("status")
+  check(status.is_a?(String) && !status.strip.empty?,
+        "delivery_record: status must be a nonempty string")
+  check(record.fetch("actions").is_a?(Array),
+        "delivery_record: actions must be an array")
+  check(record.fetch("pending_authorizations").is_a?(Array),
+        "delivery_record: pending_authorizations must be an array")
+  if record.key?("candidate_file_sha256") && !record["candidate_file_sha256"].nil?
+    validate_file_sha256_map(record["candidate_file_sha256"], "delivery_record.candidate_file_sha256")
+    if candidate.key?("file_sha256")
+      check(record["candidate_file_sha256"] == candidate["file_sha256"],
+            "delivery_record: candidate_file_sha256 mismatch")
+    end
+  end
+end
+
 def record_stage_event(record_dir, command, name, step, request_parsed, request_value, raw_input, payload)
   FileUtils.mkdir_p(record_dir)
   existing_seqs = Dir.children(record_dir).map do |entry|
@@ -347,6 +380,13 @@ def execute(config, command, name, step, request, options = {})
     verify_candidate_artifact(artifacts.fetch("candidate"), options)
     candidate_checked = true
   end
+  if step == "deliver"
+    verification = artifact(artifacts, "verification_record", requirements.fetch("verification_record"))
+    candidate = artifact(artifacts, "candidate", requirements.fetch("candidate"))
+    validate_verification_record(verification, candidate)
+    check(verification.fetch("verdict") == "pass",
+          "deliver requires verification_record verdict pass")
+  end
 
   if command == "enter"
     check(!options[:verify_candidate] || candidate_checked,
@@ -388,7 +428,7 @@ def execute(config, command, name, step, request, options = {})
     verdict = record.fetch("verdict")
     target = playbook.fetch("on_verify").fetch(verdict) { raise ArgumentError, "unknown verdict: #{verdict}" }
     # A rollback invalidates the target output and every downstream handoff.
-    invalidated = if TERMINALS.include?(target)
+    invalidated = if TERMINALS.include?(target) || steps.index(target) > index
                     []
                   else
                     steps.drop(steps.index(target)).map do |affected|
@@ -396,8 +436,11 @@ def execute(config, command, name, step, request, options = {})
                     end
                   end
     return { step: step, verdict: verdict, next: target, invalidate: invalidated }
+  elsif step == "deliver"
+    validate_delivery_record(record, artifacts.fetch("candidate"))
   end
-  { step: step, next: steps.fetch(index + 1), invalidate: [] }
+  next_step = index + 1 < steps.length ? steps.fetch(index + 1) : "done"
+  { step: step, next: next_step, invalidate: [] }
 end
 
 begin

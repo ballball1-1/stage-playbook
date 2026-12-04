@@ -23,13 +23,39 @@ printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_h
 
 在 `feature design` 中，`architecture_boundary` 启用 `pstack/architect`（勾画两套类型/签名/模块边界草图并确定单一状态归属），`api_contract` 或 `public_contract` 启用 `addyosmani/api-and-interface-design`（明确契约、错误语义、边界校验、兼容性与幂等约定），`design_alternatives` 启用 `pstack/arena`。三者可按需单独或组合启用。对带有 `platform_resources` 的分工，主 Agent 从 `resource_dir` 选择当前平台对应的相对路径并读取映射，只应用与当前范围相符的工具用法，并禁用 `poteto-mode` 自动路由与越界实现。诊断查询保持只读，并限于已授权的代码、提交、PR 或决策记录。设计比较在派发经过授权且工具可用时可独立展开，否则可顺序应用同一量表，并在报告中注明。主 Agent 将各路证据汇入原 `brief`。计划和验证原有的 `independent_risk` 规则继续适用。
 
+在 `feature implement` 与 `bug_fix fix` 中，常规任务仍保持单一默认分工且不附加 `methods`；命中专项标签时，在同一实现/修复分工的 `methods` 内按需附带施工约束（保持单作者，不拆并发双写手）：
+
+- 标记 `security_sensitive`：附加 `addyosmani/security-and-hardening`（含 `references/hardening-patterns.md` 与 `references/shared/security-checklist.md`），先明确信任边界与滥用用例再实施加固，并在 `verify` 阶段自动衔接 `pstack/interrogate` 对抗复验。
+- 标记 `performance_optimization`：附加 `addyosmani/performance-optimization`（含 `references/optimization-patterns.md` 与 `references/shared/performance-checklist.md`），按“建基线 → 定位单一瓶颈 → 最小优化 → 同条件复测 → 无收益回退留账”执行，并在 `verify` 阶段自动衔接 `pstack/benchmark-checklist` 核查测量可信度。
+- 标记 `frontend_ui`：附加 `addyosmani/frontend-ui-engineering`（含 `references/shared/accessibility-checklist.md`），遵循既有设计系统、响应式断点、状态完备性与 WCAG 2.1 AA 构造规范，仅用项目现有工具验证。
+
 两条路线进入 `verify` 时，三类条件方法各司其职且不重复评审：
 
-- 涉及性能提升、延迟、吞吐或回归数据结论时，标记 `performance_benchmark`：入口在主验收 `execute_checks` 的 `methods` 内返回 `pstack/benchmark-checklist`，要求在同一验收内完成瓶颈定位、生产态配置、理论上限、错误计数、至少 5 次交替复跑的中位数与波动区间、端到端占比及工作真实执行核查，不额外强制触发独立评审。
+- 涉及性能提升、延迟、吞吐或回归数据结论时，标记 `performance_benchmark` 或 `performance_optimization`：入口在主验收 `execute_checks` 的 `methods` 内返回 `pstack/benchmark-checklist`，要求在同一验收内完成瓶颈定位、生产态配置、理论上限、错误计数、至少 5 次交替复跑的中位数与波动区间、端到端占比及工作真实执行核查，不额外强制触发独立评审。
 - 涉及调用方、公共契约、兼容性或共享边界时，标记 `affected_callers`、`public_contract`、`compatibility` 或 `shared_boundary`：入口在现有 `independent_review` 的 `methods` 内返回 `pstack/blast-radius`。已提交的候选可运行该方法相对目录下的 `scripts/impact.py BASE HEAD` 获取线索；未提交的候选直接用差异和源码搜索，并以真实调用或最小回归测试检验安全假设。
 - 涉及高风险、安全敏感或需对抗挑刺的变更时，标记 `adversarial_review` 或 `security_sensitive`：入口在现有 `independent_review` 的 `methods` 内返回 `pstack/interrogate`（配套 `in-your-own-words` 与 `arena` 参考）。先复述意图再只读对抗验证，仅保留经实跑复验且违背意图的发现，禁止修改代码；授权且工具支持时可多路并行，否则顺序执行并注明实际评审方式。
 
 即使同时命中 `independent_risk`、`impact_boundary` 与 `adversarial_review` 的多个标签，入口也只返回一次 `independent_review`（在 `methods` 中同时列出命中的方法）。主 Agent 将主验收、性能核查、影响范围和对抗验证证据汇入同一候选版本的 `verification_record`。风险标签只影响阶段入口，验收结论仍按既有路由处理。
+
+## 验收后交付阶段（`deliver`）
+
+当 `verify` 的 `verdict` 为 `pass` 时，当前配置返回 `next: "deliver"`（若使用以 `verify` 结尾的历史配置，CLI 仍向后兼容并返回 `next: "done"`）。进入与完成 `deliver` 时，CLI 强制校验：
+
+1. `artifacts` 包含 `brief`、`plan_record`、`candidate` 和 `verification_record`（且 `plan_record.brief_revision == brief.revision`）；
+2. `verification_record.verdict == "pass"` 且 `verification_record.candidate_revision == candidate.revision`（若附带 `candidate_file_sha256` 或 `reviews`，同样须与当前 `candidate` 一致），防止绕过未通过或过期的验收直接交付。
+
+默认分工 `finalize_delivery` 使用 `superpowers/finishing-a-development-branch`，并在 `methods` 下按风险标签按需启用 5 项互补交付方法（不拆多作者、均禁用 `poteto-mode` 自动路由）：
+
+- `pr_review_prep` → `pstack/make-pr-easy-to-review`（PR 导读、文件分层与提交整理规划）
+- `ci_failure` → `pstack/fix-ci`（附 `scripts/diagnostics.mjs` 与 `../poteto-mode/references/cloud-session-pr-reads.md`，诊断失败 CI 并本地复现）
+- `merge_conflict` → `pstack/fix-merge-conflicts`（最小非交互式消解冲突并复跑构建/测试）
+- `production_launch` → `addyosmani/shipping-and-launch`（附四份共享检查表，核查上线前清单、灰度阈值与回滚预案）
+- `deprecation_migration` → `addyosmani/deprecation-and-migration`（核对废弃/迁移顺序、Expand/Contract 与回滚 down 路径）
+
+**外部写入安全护栏**：任何外部写入动作（`git push`、创建/更新/合并 PR、发布上线、删除远端分支、改写历史或破坏性丢弃）必须先获得用户显式授权。未获授权时止于本地就绪状态，将 `delivery_record` 写入快照并完成 `deliver`：
+
+- `delivery_record` 必填字段：`candidate_revision`（须匹配当前 `candidate.revision`）、`status`（非空字符串，如 `local_ready` / `awaiting_authorization` / `delivered`）、`actions`（数组，已完成本地或已授权动作）和 `pending_authorizations`（数组，未获授权而暂缓执行的外部写入项）；可选 `candidate_file_sha256`（若提供须与 `candidate.file_sha256` 一致）。
+- 执行 `finish feature deliver` 或 `finish bug_fix deliver` 校验通过后返回 `next: "done"`、`invalidate: []`。若在 `deliver` 中因修 CI 或解冲突引入实质代码改动，应重新验证后再交付，禁止未经重验直接推送。
 
 ## 完成阶段
 
@@ -55,14 +81,14 @@ printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_h
 }
 ```
 
-假设该输入保存在 `plan-state.json`，执行 `./scripts/workflow_stage.rb finish feature plan < plan-state.json` 将返回 `next: implement`。步骤完成后把 `candidate`（至少包含 `revision`）和 `verification_record` 写入快照，分别用于实现阶段和验证阶段的 `finish`。验收记录中 `candidate_revision` 对应正在验收的候选，`acceptance_results` 和 `findings` 保存实际证据，`verdict` 决定路由。Ruby 验证必要字段存在及版本关联，主 Agent 核对验收覆盖、证据是否支持结论和阻塞项是否已解决。
+假设该输入保存在 `plan-state.json`，执行 `./scripts/workflow_stage.rb finish feature plan < plan-state.json` 将返回 `next: implement`。步骤完成后把 `candidate`（至少包含 `revision`）、`verification_record` 和 `delivery_record` 依次写入快照，分别用于实现、验证与交付阶段的 `finish`。验收记录中 `candidate_revision` 对应正在验收的候选，`acceptance_results` 和 `findings` 保存实际证据，`verdict` 决定路由。Ruby 验证必要字段存在及版本关联，主 Agent 核对验收覆盖、证据是否支持结论、阻塞项是否已解决以及外部写入授权边界。
 
 | 验收结论 | 去向 | 失效产物 |
 | --- | --- | --- |
-| `pass` | `done` | 无 |
-| `implementation_gap` | `implement` 或 `fix` | 候选、验证记录 |
-| `plan_gap` | `plan` | 计划、候选、验证记录 |
-| `brief_gap` | `design` 或 `diagnose` | brief、计划、候选、验证记录 |
+| `pass` | `deliver`（历史无交付配置为 `done`） | 无 |
+| `implementation_gap` | `implement` 或 `fix` | 候选、验证记录、交付记录 |
+| `plan_gap` | `plan` | 计划、候选、验证记录、交付记录 |
+| `brief_gap` | `design` 或 `diagnose` | brief、计划、候选、验证记录、交付记录 |
 | `blocked` | `halt` | 无 |
 
 回退时先存档旧证据，再按返回的 `invalidate` 从当前快照清除产物，重进目标阶段。CLI 以 JSON 回执写入标准输出，校验失败时在标准错误输出 JSON 并返回退出码 1。快照读写、存档和重试默认由调用方管理。
@@ -90,7 +116,7 @@ printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_h
 
 输出形如 `{"ok":true,"revision":"sha256:...","file_sha256":{"README.md":"...","scripts/fetch-skills.sh":"..."}}`（可加 `--base-dir DIR` 指定基准目录，默认项目根目录）。其中 `revision` 是按路径排序后的 `sha256  path\n` 清单的 SHA-256。
 
-若 `candidate` 附带 `file_sha256`，CLI 会校验其相对路径与哈希格式。在涉及 `candidate` 的步骤（`finish implement`、`finish fix`、`enter verify`、`finish verify`）附加 `--verify-candidate`（可配合 `--base-dir DIR`）时，CLI 会核对磁盘文件当前内容与 `file_sha256` 一致，并在 `revision` 以 `sha256:` 开头时核对清单摘要一致。仅提供字符串 `candidate.revision` 的旧调用方式继续有效。
+若 `candidate` 附带 `file_sha256`，CLI 会校验其相对路径与哈希格式。在涉及 `candidate` 的步骤（`finish implement`、`finish fix`、`enter verify`、`finish verify`、`enter deliver`、`finish deliver`）附加 `--verify-candidate`（可配合 `--base-dir DIR`）时，CLI 会核对磁盘文件当前内容与 `file_sha256` 一致，并在 `revision` 以 `sha256:` 开头时核对清单摘要一致。仅提供字符串 `candidate.revision` 的旧调用方式继续有效。
 
 ### 评审与验收记录的执行者与候选指纹
 

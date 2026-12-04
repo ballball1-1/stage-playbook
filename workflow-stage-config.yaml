@@ -7,11 +7,17 @@ skill_bindings:
   addyosmani/planning-and-task-breakdown: ".workflow-skills/addyosmani-agent-skills/skills/planning-and-task-breakdown/SKILL.md"
   addyosmani/test-driven-development: ".workflow-skills/addyosmani-agent-skills/skills/test-driven-development/SKILL.md"
   addyosmani/incremental-implementation: ".workflow-skills/addyosmani-agent-skills/skills/incremental-implementation/SKILL.md"
+  addyosmani/security-and-hardening: ".workflow-skills/addyosmani-agent-skills/skills/security-and-hardening/SKILL.md"
+  addyosmani/performance-optimization: ".workflow-skills/addyosmani-agent-skills/skills/performance-optimization/SKILL.md"
+  addyosmani/frontend-ui-engineering: ".workflow-skills/addyosmani-agent-skills/skills/frontend-ui-engineering/SKILL.md"
+  addyosmani/shipping-and-launch: ".workflow-skills/addyosmani-agent-skills/skills/shipping-and-launch/SKILL.md"
+  addyosmani/deprecation-and-migration: ".workflow-skills/addyosmani-agent-skills/skills/deprecation-and-migration/SKILL.md"
   # https://github.com/obra/superpowers.git @ 22f0b463e7a5e579904dd6211a520321035526f7
   superpowers/verification-before-completion: ".workflow-skills/superpowers/skills/verification-before-completion/SKILL.md"
   superpowers/subagent-driven-development: ".workflow-skills/superpowers/skills/subagent-driven-development/SKILL.md"
   superpowers/systematic-debugging: ".workflow-skills/superpowers/skills/systematic-debugging/SKILL.md"
   superpowers/test-driven-development: ".workflow-skills/superpowers/skills/test-driven-development/SKILL.md"
+  superpowers/finishing-a-development-branch: ".workflow-skills/superpowers/skills/finishing-a-development-branch/SKILL.md"
   # https://github.com/mattpocock/skills.git @ fe3b143d813e0d9f0b22531e4e4c5f239745d643
   mattpocock/grill-with-docs: ".workflow-skills/mattpocock-skills/skills/engineering/grill-with-docs/SKILL.md"
   # https://github.com/michael-denyer/pstack-claude.git @ 659af623a39f8265119e79eff784bf9338f39d58
@@ -22,6 +28,9 @@ skill_bindings:
   pstack/benchmark-checklist: ".workflow-skills/pstack-claude/plugins/pstack/skills/benchmark-checklist/SKILL.md"
   pstack/blast-radius: ".workflow-skills/pstack-claude/plugins/pstack/skills/blast-radius/SKILL.md"
   pstack/interrogate: ".workflow-skills/pstack-claude/plugins/pstack/skills/interrogate/SKILL.md"
+  pstack/make-pr-easy-to-review: ".workflow-skills/pstack-claude/plugins/pstack/skills/make-pr-easy-to-review/SKILL.md"
+  pstack/fix-ci: ".workflow-skills/pstack-claude/plugins/pstack/skills/fix-ci/SKILL.md"
+  pstack/fix-merge-conflicts: ".workflow-skills/pstack-claude/plugins/pstack/skills/fix-merge-conflicts/SKILL.md"
 stages:
   design:
     inputs: []
@@ -123,12 +132,28 @@ stages:
       - id: implement_slices
         when: always
         skill: addyosmani/incremental-implementation
-        scope: "沿既定计划交付可独立验证的薄切片，每片运行对应检查，保持变更在验收范围内。"
-        returns: "切片对应的任务和验收 ID、变更、检查命令及结果、候选版本"
-    merge: "主 Agent 汇总各切片的证据，提交一个待验候选版本。"
+        scope: "沿既定计划交付可独立验证的薄切片，每片运行对应检查，保持变更在验收范围内；命中专项方法时由同一实现作者在各切片内一并落实施工约束。"
+        returns: "切片对应的任务和验收 ID、变更、检查命令及结果、候选版本，以及适用的专项施工证据"
+        methods:
+          - when: security_hardening
+            skill: addyosmani/security-and-hardening
+            resources: ["references/hardening-patterns.md", "references/shared/security-checklist.md"]
+            scope: "涉及外部输入、认证鉴权、敏感数据/隐私、破坏性路径操作、外部集成、依赖供应链或模型输出时，先明确信任边界与滥用用例，在切片实现中落实边界校验、参数化查询、最小权限与零密钥泄露。新增认证、权限、敏感数据存储或外联改动须先获用户确认；不另拆并发写手，留待 verify 阶段结合 interrogate 对抗复验。"
+            returns: "信任边界与滥用用例、已落实的安全加固措施与对应测试、待确认高敏改动"
+          - when: performance_tuning
+            skill: addyosmani/performance-optimization
+            resources: ["references/optimization-patterns.md", "references/shared/performance-checklist.md"]
+            scope: "涉及明确性能目标或瓶颈优化时，严格遵循先建基线、定位单一瓶颈、逐项修改、同条件复测的闭环；未超出波动区间或破坏正确性的改动必须回退，并记录保留与放弃的尝试。不在此处以单次均值代替验收结论，完整测量可信度留待 verify 阶段由 benchmark-checklist 核验。"
+            returns: "性能基线与定位瓶颈、保留与回退的优化尝试台账、同条件前后对比数据与回归守卫"
+          - when: frontend_ui
+            skill: addyosmani/frontend-ui-engineering
+            resources: ["references/shared/accessibility-checklist.md"]
+            scope: "涉及用户可见的界面、页面布局、组件或交互状态时，遵循项目既有设计系统、清晰组件分层、响应式断点与 WCAG 2.1 AA 构造规则，补齐加载/空态/错误态与键盘焦点可达性。仅用项目已有工具校验，不为校验私自安装额外框架或依赖。"
+            returns: "组件与状态分层、设计系统与响应式核对、可访问性自查及未运行检查说明"
+    merge: "主 Agent 汇总各切片及适用专项方法的证据，提交一个待验候选版本。"
     output: candidate
     required_fields: [revision]
-    exit: "计划内切片和检查完成，候选版本明确。"
+    exit: "计划内切片、适用专项约束与检查完成，候选版本明确。"
   fix:
     inputs: [plan_record]
     owner: lead
@@ -136,12 +161,28 @@ stages:
       - id: fix_with_regression_test
         when: always
         skill: superpowers/test-driven-development
-        scope: "依据已诊断的根因和既定计划写或选取回归测试，先观测预期失败，再做最小修复并复验。"
-        returns: "能区分旧行为的失败测试、最小修复、复验命令及结果、候选版本"
-    merge: "主 Agent 将失败与通过证据对照到同一缺陷，提交一个待验候选版本。"
+        scope: "依据已诊断的根因和既定计划写或选取回归测试，先观测预期失败，再做最小修复并复验；命中专项方法时由同一修复作者在回归修复内一并落实。"
+        returns: "能区分旧行为的失败测试、最小修复、复验命令及结果、候选版本，以及适用的专项修复证据"
+        methods:
+          - when: security_hardening
+            skill: addyosmani/security-and-hardening
+            resources: ["references/hardening-patterns.md", "references/shared/security-checklist.md"]
+            scope: "修复安全缺陷或高敏边界问题时，先以滥用用例固化 RED 回归测试，再在信任边界实施最小根因加固，核对权限、输入校验、错误脱敏与零密钥泄露；不另拆并发写手，留待 verify 阶段结合 interrogate 对抗复验。"
+            returns: "漏洞滥用回归测试、信任边界加固点、复验结果与残留风险说明"
+          - when: performance_tuning
+            skill: addyosmani/performance-optimization
+            resources: ["references/optimization-patterns.md", "references/shared/performance-checklist.md"]
+            scope: "修复性能回退或慢路径缺陷时，先固定可复现的基线测量并定位单一瓶颈，以最小修复消除瓶颈并同条件复测，同时确保功能回归测试全绿；未明显优于波动区间的尝试须回退并留痕，完整测量可信度留待 verify 阶段由 benchmark-checklist 核验。"
+            returns: "复现基线与瓶颈证据、保留与回退尝试台账、前后对比与回归测试结果"
+          - when: frontend_ui
+            skill: addyosmani/frontend-ui-engineering
+            resources: ["references/shared/accessibility-checklist.md"]
+            scope: "修复前端视觉、布局、交互状态或界面可访问性缺陷时，保持项目设计系统与响应式一致，覆盖键盘操作、焦点管理及加载/空态/错误态回归检查；仅用项目已有工具验证，不私自安装额外依赖。"
+            returns: "受影响界面状态与回归验证、可访问性与响应式核对、未运行检查说明"
+    merge: "主 Agent 将失败与通过证据及适用专项记录对照到同一缺陷，提交一个待验候选版本。"
     output: candidate
     required_fields: [revision]
-    exit: "原缺陷测试曾因预期原因失败，已在候选版本通过，相关回归复验完成。"
+    exit: "原缺陷测试曾因预期原因失败，已在候选版本通过，相关专项约束与回归复验完成。"
   verify:
     inputs: [brief, plan_record, candidate]
     owner: lead
@@ -184,37 +225,93 @@ stages:
     required_fields: [candidate_revision, acceptance_results, findings, verdict]
     exit: "所有必验条件通过，阻塞发现已处理。"
     outcomes: [pass, implementation_gap, plan_gap, brief_gap, blocked]
+  deliver:
+    inputs: [brief, plan_record, candidate, verification_record]
+    owner: lead
+    tracks:
+      - id: finalize_delivery
+        when: always
+        skill: superpowers/finishing-a-development-branch
+        scope: "仅在当前候选已获 verification_record.verdict=pass 且版本一致时进入交付收尾。核对本地分支、工作树与基线状态，整理变更摘要与可选集成方案；任何外部写入动作（git push、创建/更新/合并 PR、发布上线、删远端分支或改写/丢弃历史）必须先获得用户显式授权。未获授权时止于本地就绪状态，在 delivery_record 中记录已完成的本地检查、交付清单与待授权项。"
+        returns: "候选版本、交付状态、分支与工作树检查、已完成动作清单、待用户授权的外部动作"
+        methods:
+          - when: pr_preparation
+            skill: pstack/make-pr-easy-to-review
+            scope: "在不改变代码行为的前提下整理 PR 导读、核心/机械文件划分、风险与验证说明，并提出提交整理方案；未经用户显式授权不得改写历史、强制推送或修改远端 PR，若改写历史须验证树哈希一致。禁用 poteto-mode 自动路由与插件流程。"
+            returns: "PR TL;DR 与审阅入口、核心与机械文件清单、风险/测试说明、提交整理建议与树哈希核对（如适用）"
+          - when: ci_failure
+            skill: pstack/fix-ci
+            resources: ["scripts/diagnostics.mjs", "../poteto-mode/references/cloud-session-pr-reads.md"]
+            scope: "针对与当前候选一致的失败 CI 检查读取日志、定位根因并在本地复现；若需修改代码或测试，不得未经重新验证直接推送，须先完成本地复验并按需回退重验，且任何 git push 须获用户显式授权。禁用 poteto-mode 自动路由与插件流程。"
+            returns: "失败 CI 任务与根因、本地复现结果、修复建议或已验证改动、待授权推送项"
+          - when: merge_conflict
+            skill: pstack/fix-merge-conflicts
+            scope: "非交互式以最小正确改动消解合并冲突，用包管理器重生成锁文件而非手改，确认无残留冲突标记并运行构建与相关测试；涉及实质逻辑改动须触发重新验收。严禁在冲突处理期间执行 git push、打标签或强制推送；禁用 poteto-mode 自动路由与插件流程。"
+            returns: "已解决冲突文件清单、关键取舍说明、构建与测试结果、是否需重新验收"
+          - when: production_launch
+            skill: addyosmani/shipping-and-launch
+            resources:
+              - "references/shared/definition-of-done.md"
+              - "references/shared/security-checklist.md"
+              - "references/shared/performance-checklist.md"
+              - "references/shared/accessibility-checklist.md"
+            scope: "针对面向生产环境的发布准备，逐项核对上线前清单、特性开关、灰度放量阈值、错误预算门禁、监控观测与回滚预案，并产出可审计的发布检查记录。未经用户显式授权不得执行真实生产部署、切换线上开关或对外发布。"
+            returns: "上线前清单核查结果、灰度与回滚预案、观测指标与首小时核验项、待授权发布动作"
+          - when: migration_rollout
+            skill: addyosmani/deprecation-and-migration
+            scope: "针对旧接口/系统下线或生产数据表结构演进，核对替代方案就绪度、迁移说明、分阶段 Expand/Migrate/Contract 顺序、分批回填策略、已验证回滚 down 路径及零调用核验条件。未经用户显式授权不得执行生产迁移、下线开关或破坏性删除。"
+            returns: "废弃/迁移阶段顺序、消费者迁移指南与回滚路径核验、零使用检查条件、待授权操作"
+    merge: "主 Agent 汇总本地收尾及适用交付方法的检查结果，形成一份对应当前候选版本的 delivery_record，明确区分已完成项与待用户授权的外部写入项。"
+    output: delivery_record
+    required_fields: [candidate_revision, status, actions, pending_authorizations]
+    exit: "本地交付就绪并留存完整交付清单；用户显式授权的外部动作已完成，未获授权的外部动作已清晰列出且未越权执行。"
 
 playbooks:
   feature:
-    steps: [design, plan, implement, verify]
+    steps: [design, plan, implement, verify, deliver]
     brief_fields: [scope, design_decision, acceptance]
     triggers:
       independent_risk: [time_boundary, compatibility]
       impact_boundary: [affected_callers, public_contract, compatibility, shared_boundary]
       adversarial_review: [adversarial_review, security_sensitive]
-      performance_benchmark: [performance_benchmark]
+      performance_benchmark: [performance_benchmark, performance_optimization]
       architecture_boundary: [architecture_boundary]
       interface_contract: [api_contract, public_contract]
       design_alternatives: [design_alternatives]
+      security_hardening: [security_sensitive]
+      performance_tuning: [performance_optimization]
+      frontend_ui: [frontend_ui]
+      pr_preparation: [pr_review_prep]
+      ci_failure: [ci_failure]
+      merge_conflict: [merge_conflict]
+      production_launch: [production_launch]
+      migration_rollout: [deprecation_migration]
     on_verify:
-      pass: done
+      pass: deliver
       implementation_gap: implement
       plan_gap: plan
       brief_gap: design
       blocked: halt
   bug_fix:
-    steps: [diagnose, plan, fix, verify]
+    steps: [diagnose, plan, fix, verify, deliver]
     brief_fields: [reproduction, expected_behavior, acceptance]
     triggers:
       independent_risk: [cross_platform_reproduction, shared_boundary]
       impact_boundary: [affected_callers, public_contract, compatibility, shared_boundary]
       adversarial_review: [adversarial_review, security_sensitive]
-      performance_benchmark: [performance_benchmark]
+      performance_benchmark: [performance_benchmark, performance_optimization]
       unclear_call_chain: [unclear_call_chain]
       unclear_decision_history: [unclear_decision_history]
+      security_hardening: [security_sensitive]
+      performance_tuning: [performance_optimization]
+      frontend_ui: [frontend_ui]
+      pr_preparation: [pr_review_prep]
+      ci_failure: [ci_failure]
+      merge_conflict: [merge_conflict]
+      production_launch: [production_launch]
+      migration_rollout: [deprecation_migration]
     on_verify:
-      pass: done
+      pass: deliver
       implementation_gap: fix
       plan_gap: plan
       brief_gap: diagnose
