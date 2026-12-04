@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Exercise both playbooks against the pinned Skill checkouts."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -116,7 +118,7 @@ def check_conditional_tracks(skills):
                 assert not mappings, mappings
             for resource in [*mappings.values(), *track.get("resources", [])]:
                 assert (path.parent / resource).read_text(encoding="utf-8").strip(), resource
-    print("conditional tracks: design/diagnose selection, resolved Skill files and platform resources passed")
+    return "conditional tracks: design/diagnose selection, resolved Skill files and platform resources passed"
 
 
 def check_invalid_triggers():
@@ -230,7 +232,7 @@ def check_config_compatibility_and_sequence_validation():
             assert original.count(old) >= 1, old
             (root / "workflow-stage-config.yaml").write_text(original.replace(old, new, 1), encoding="utf-8")
             invoke("validate", cli=cli, error=error)
-    print("config compatibility: legacy verify->done parity and invalid sequence/route rejections passed")
+    return "config compatibility: legacy verify->done parity and invalid sequence/route rejections passed"
 
 
 def check_implementation_methods(scenario, step, state, skills):
@@ -458,7 +460,40 @@ def check_verify_methods(scenario, state, skills):
         assert [track["id"] for track in plan["tracks"]] == ["breakdown"], (non_plan_risk, plan)
 
 
-def check_route(scenario, first, implementation, example, skills):
+def build_route_method_states(example):
+    base = json.loads((ROOT / "examples" / example).read_text(encoding="utf-8"))
+    brief = base["artifacts"]["brief"]
+    plan_record = {
+        "brief_revision": brief["revision"],
+        "tasks": ["T1"],
+        "acceptance_mapping": brief["acceptance"],
+        "unresolved": [],
+    }
+    impl_state = {**base, "artifacts": {**base["artifacts"], "plan_record": plan_record}}
+    verify_state = {
+        **base,
+        "artifacts": {
+            **base["artifacts"],
+            "plan_record": plan_record,
+            "candidate": {"revision": "candidate-v1"},
+        },
+    }
+    deliver_state = {
+        **base,
+        "artifacts": {
+            **verify_state["artifacts"],
+            "verification_record": {
+                "candidate_revision": "candidate-v1",
+                "acceptance_results": {identifier: "pass" for identifier in brief["acceptance"]},
+                "findings": [],
+                "verdict": "pass",
+            },
+        },
+    }
+    return impl_state, verify_state, deliver_state
+
+
+def check_route(scenario, first, implementation, example, skills, *, include_methods=True):
     state = json.loads((ROOT / "examples" / example).read_text(encoding="utf-8"))
     artifacts = state["artifacts"]
 
@@ -493,7 +528,8 @@ def check_route(scenario, first, implementation, example, skills):
     assert invoke("finish", scenario, "plan", state=state)["next"] == implementation
     invoke("enter", scenario, implementation, state=empty, error="missing artifact: plan_record")
     implementation_track = check_default_track(scenario, implementation, state, ["plan_record"], "candidate")
-    check_implementation_methods(scenario, implementation, state, skills)
+    if include_methods:
+        check_implementation_methods(scenario, implementation, state, skills)
     invoke("finish", scenario, implementation, state=state, error="missing artifact: candidate")
 
     artifacts["candidate"] = {"revision": "candidate-v1"}
@@ -501,7 +537,8 @@ def check_route(scenario, first, implementation, example, skills):
     verify = invoke("enter", scenario, "verify", state=state)
     assert [track["id"] for track in verify["tracks"]] == ["execute_checks", "independent_review"]
     assert invoke("enter", scenario, "verify", state={**state, "risks": []})["tracks"] == verify["tracks"][:1]
-    check_verify_methods(scenario, state, skills)
+    if include_methods:
+        check_verify_methods(scenario, state, skills)
     for track in [first_track, implementation_track, *plan["tracks"], *verify["tracks"]]:
         invocation = track["invocation"]
         assert invocation["path"] == skills[track["skill"]], invocation
@@ -554,7 +591,8 @@ def check_route(scenario, first, implementation, example, skills):
         scenario, "deliver", state, ["brief", "plan_record", "candidate", "verification_record"], "delivery_record"
     )
     assert deliver_track["invocation"]["path"] == skills[deliver_track["skill"]]
-    check_deliver_methods(scenario, state, skills)
+    if include_methods:
+        check_deliver_methods(scenario, state, skills)
 
     invoke("finish", scenario, "deliver", state=state, error="missing artifact: delivery_record")
     delivery = {
@@ -578,7 +616,7 @@ def check_route(scenario, first, implementation, example, skills):
 
     deliver_finish = invoke("finish", scenario, "deliver", state=state)
     assert deliver_finish["next"] == "done" and deliver_finish["invalidate"] == [], deliver_finish
-    print(f"{scenario}: all five stages, conditional methods, deliver guardrails and verify routes passed")
+    return f"{scenario}: all five stages, conditional methods, deliver guardrails and verify routes passed"
 
 
 def check_record_dir():
@@ -759,7 +797,7 @@ def check_record_dir():
         corrupt_dir.mkdir()
         (corrupt_dir / "001-design-enter.json").write_text("{", encoding="utf-8")
         invoke("status", "--record-dir", str(corrupt_dir), error="unexpected")
-    print("record-dir: snapshot/receipt capture, status summary, rollback sequence and error recording passed")
+    return "record-dir: snapshot/receipt capture, status summary, rollback sequence and error recording passed"
 
 
 def check_candidate_manifest_and_reviews():
@@ -960,7 +998,7 @@ def check_candidate_manifest_and_reviews():
                state=state, error="file_sha256 mismatch for README.md")
         invoke("enter", "feature", "deliver", "--verify-candidate", "--base-dir", str(base),
                state=verify_state, error="file_sha256 mismatch for README.md")
-    print("candidate-manifest & reviews: fingerprinting, on-disk verification and review receipts passed")
+    return "candidate-manifest & reviews: fingerprinting, on-disk verification and review receipts passed"
 
 
 def check_fetch_skills_status_error():
@@ -1020,10 +1058,27 @@ def check_fetch_skills_status_error():
         for args in ((), ("--check",)):
             res = run_fetch(*args)
             assert res.returncode == 1 and "expected a clean checkout at" in res.stderr, (args, res)
-    print("fetch-skills: clean parity, corrupt-index failure across all modes, dirty and wrong-commit checks passed")
+    return "fetch-skills: clean parity, corrupt-index failure across all modes, dirty and wrong-commit checks passed"
 
 
-def main():
+def positive_int(value):
+    parsed = int(value)
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("jobs must be >= 1")
+    return parsed
+
+
+def main(argv=None):
+    default_jobs = min(12, max(1, os.cpu_count() or 1))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--jobs",
+        type=positive_int,
+        default=default_jobs,
+        help="number of parallel worker threads for independent check suites (use 1 for sequential)",
+    )
+    args = parser.parse_args(argv)
+
     assert invoke("validate")["playbooks"] == ["feature", "bug_fix"]
     skills = invoke("validate-skills")["skills"]
     resources = {
@@ -1060,14 +1115,34 @@ def main():
     invoke("enter", "feature", "plan", raw="{", error="unexpected")
     invoke("enter", "feature", "plan", raw="[]", error="request must be an object")
     invoke("enter", "feature", "absent", state={"artifacts": {}}, error="unknown step")
-    check_route("feature", "design", "implement", "feature-plan.json", skills)
-    check_route("bug_fix", "diagnose", "fix", "bug-fix-plan.json", skills)
-    check_conditional_tracks(skills)
-    check_invalid_triggers()
-    check_config_compatibility_and_sequence_validation()
-    check_record_dir()
-    check_candidate_manifest_and_reviews()
-    check_fetch_skills_status_error()
+
+    feature_impl, feature_verify, feature_deliver = build_route_method_states("feature-plan.json")
+    bug_fix_impl, bug_fix_verify, bug_fix_deliver = build_route_method_states("bug-fix-plan.json")
+    tasks = [
+        lambda: check_route("feature", "design", "implement", "feature-plan.json", skills, include_methods=False),
+        lambda: check_implementation_methods("feature", "implement", feature_impl, skills),
+        lambda: check_verify_methods("feature", feature_verify, skills),
+        lambda: check_deliver_methods("feature", feature_deliver, skills),
+        lambda: check_route("bug_fix", "diagnose", "fix", "bug-fix-plan.json", skills, include_methods=False),
+        lambda: check_implementation_methods("bug_fix", "fix", bug_fix_impl, skills),
+        lambda: check_verify_methods("bug_fix", bug_fix_verify, skills),
+        lambda: check_deliver_methods("bug_fix", bug_fix_deliver, skills),
+        lambda: check_conditional_tracks(skills),
+        check_invalid_triggers,
+        check_config_compatibility_and_sequence_validation,
+        check_record_dir,
+        check_candidate_manifest_and_reviews,
+        check_fetch_skills_status_error,
+    ]
+    if args.jobs == 1:
+        messages = [task() for task in tasks]
+    else:
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            futures = [pool.submit(task) for task in tasks]
+            messages = [future.result() for future in futures]
+    for message in messages:
+        if message:
+            print(message)
 
 
 if __name__ == "__main__":
