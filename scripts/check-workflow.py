@@ -61,13 +61,19 @@ def check_conditional_tracks(skills):
         (
             "feature",
             "design",
-            ["unclear_call_chain", "compatibility", "performance_benchmark", "adversarial_review", "security_sensitive"],
+            ["unclear_call_chain", "compatibility", "performance_benchmark", "adversarial_review", "security_sensitive", "spec_standards_review", "code_cleanup"],
             [],
         ),
         ("feature", "design", ["architecture_boundary"], ["pstack/architect"]),
         ("feature", "design", ["api_contract"], ["addyosmani/api-and-interface-design"]),
         ("feature", "design", ["public_contract"], ["addyosmani/api-and-interface-design"]),
         ("feature", "design", ["design_alternatives"], ["pstack/arena"]),
+        (
+            "feature",
+            "design",
+            ["multi_perspective_consensus"],
+            ["pstack/architect", "addyosmani/api-and-interface-design"],
+        ),
         (
             "feature",
             "design",
@@ -91,11 +97,14 @@ def check_conditional_tracks(skills):
                 "shared_boundary",
                 "performance_benchmark",
                 "adversarial_review",
+                "spec_standards_review",
+                "code_cleanup",
             ],
             [],
         ),
         ("bug_fix", "diagnose", ["unclear_call_chain"], ["pstack/how"]),
         ("bug_fix", "diagnose", ["unclear_decision_history"], ["pstack/why"]),
+        ("bug_fix", "diagnose", ["multi_perspective_consensus"], ["pstack/how", "pstack/why"]),
         ("bug_fix", "diagnose", ["unclear_call_chain", "unclear_decision_history"], ["pstack/how", "pstack/why"]),
     ]
     pstack_with_platform = {"pstack/architect", "pstack/arena", "pstack/how", "pstack/why"}
@@ -104,6 +113,8 @@ def check_conditional_tracks(skills):
         default, *optional = receipt["tracks"]
         assert default["skill"] == STAGE_SKILLS[step], receipt
         assert [track["skill"] for track in optional] == expected, receipt
+        expected_namespaces = {track["skill"].split("/")[0] for track in receipt["tracks"]}
+        assert set(receipt.get("adapter_rules", {})) == expected_namespaces, receipt
         for track in optional:
             assert track["scope"] and track["returns"], track
             invocation = track["invocation"]
@@ -134,14 +145,29 @@ def check_invalid_triggers():
         ("when: performance_benchmark", "when: unknown_benchmark", "feature: missing triggers: unknown_benchmark"),
         ("when: impact_boundary", "when: unknown_impact", "feature: missing triggers: unknown_impact"),
         ("when: adversarial_review", "when: unknown_adversarial", "feature: missing triggers: unknown_adversarial"),
+        ("when: spec_standards_review", "when: unknown_spec_review", "feature: missing triggers: unknown_spec_review"),
         ("      security_hardening: [security_sensitive]\n", "", "missing triggers: security_hardening"),
         ("      performance_tuning: [performance_optimization]\n", "", "missing triggers: performance_tuning"),
         ("      frontend_ui: [frontend_ui]\n", "", "missing triggers: frontend_ui"),
+        ("      code_cleanup: [code_cleanup]\n", "", "missing triggers: code_cleanup"),
         ("when: pr_preparation", "when: unknown_pr_prep", "feature: missing triggers: unknown_pr_prep"),
         ("when: ci_failure", "when: unknown_ci_failure", "feature: missing triggers: unknown_ci_failure"),
         ("when: merge_conflict", "when: unknown_merge_conflict", "feature: missing triggers: unknown_merge_conflict"),
         ("when: production_launch", "when: unknown_launch", "feature: missing triggers: unknown_launch"),
         ("when: migration_rollout", "when: unknown_migration", "feature: missing triggers: unknown_migration"),
+        ("  mattpocock:\n", "  unknown_ns:\n", "adapter_rules for unconfigured Skill namespace: unknown_ns"),
+        (
+            '  superpowers:\n'
+            '    - "finishing-a-development-branch 复用 verify 阶段针对同一候选指纹（candidate_revision / file_sha256）已通过的验证证据，不重复全量重跑未改动代码；对已获显式授权的交付动作直接执行，不再弹出交互菜单。"\n'
+            '    - "未获人类显式授权时严禁执行 git push、开/合 PR、删远端分支或发布上线，默认止于 delivery_record.status=local_ready。"\n',
+            "  superpowers: []\n",
+            "adapter_rules/superpowers: expected a nonempty array of strings",
+        ),
+        (
+            '    - "未获人类显式授权时严禁执行 git push、开/合 PR、删远端分支或发布上线，默认止于 delivery_record.status=local_ready。"\n',
+            '    - "   "\n',
+            "adapter_rules/superpowers: expected a nonempty array of strings",
+        ),
     ]
     with TemporaryDirectory() as directory:
         root = Path(directory)
@@ -183,6 +209,9 @@ def check_config_compatibility_and_sequence_validation():
         }
         legacy_pass = invoke("finish", "feature", "verify", state=legacy_state, cli=cli)
         assert legacy_pass["next"] == "done" and legacy_pass["invalidate"] == [], legacy_pass
+        (root / ".workflow-skills").symlink_to(ROOT / ".workflow-skills", target_is_directory=True)
+        legacy_enter = invoke("enter", "feature", "plan", state={"artifacts": {"brief": legacy_artifacts["brief"]}}, cli=cli)
+        assert "adapter_rules" not in legacy_enter, legacy_enter
         legacy_artifacts["verification_record"]["verdict"] = "implementation_gap"
         legacy_rollback = invoke("finish", "feature", "verify", state=legacy_state, cli=cli)
         assert legacy_rollback["next"] == "implement" and legacy_rollback["invalidate"] == [
@@ -239,6 +268,7 @@ def check_implementation_methods(scenario, step, state, skills):
     sec_ref = "addyosmani/security-and-hardening"
     perf_ref = "addyosmani/performance-optimization"
     ui_ref = "addyosmani/frontend-ui-engineering"
+    deslop_ref = "pstack/deslop"
     unrelated = [
         "unrelated",
         "time_boundary",
@@ -247,6 +277,8 @@ def check_implementation_methods(scenario, step, state, skills):
         "api_contract",
         "performance_benchmark",
         "adversarial_review",
+        "spec_standards_review",
+        "multi_perspective_consensus",
         "pr_review_prep",
         "ci_failure",
         "merge_conflict",
@@ -259,16 +291,21 @@ def check_implementation_methods(scenario, step, state, skills):
         (["security_sensitive"], [sec_ref]),
         (["performance_optimization"], [perf_ref]),
         (["frontend_ui"], [ui_ref]),
+        (["code_cleanup"], [deslop_ref]),
         (["security_sensitive", "performance_optimization"], [sec_ref, perf_ref]),
         (["security_sensitive", "frontend_ui"], [sec_ref, ui_ref]),
-        (["security_sensitive", "performance_optimization", "frontend_ui"], [sec_ref, perf_ref, ui_ref]),
+        (["security_sensitive", "code_cleanup"], [sec_ref, deslop_ref]),
+        (["security_sensitive", "performance_optimization", "frontend_ui", "code_cleanup"], [sec_ref, perf_ref, ui_ref, deslop_ref]),
     ]
     expected_track_id = {"implement": "implement_slices", "fix": "fix_with_regression_test"}[step]
     for risks, expected_methods in cases:
-        tracks = invoke("enter", scenario, step, state={**state, "risks": risks})["tracks"]
+        receipt = invoke("enter", scenario, step, state={**state, "risks": risks})
+        tracks = receipt["tracks"]
         assert len(tracks) == 1 and tracks[0]["id"] == expected_track_id, (risks, tracks)
         methods = tracks[0].get("methods", [])
         assert [method["skill"] for method in methods] == expected_methods, (risks, methods)
+        expected_ns = {tracks[0]["skill"].split("/")[0], *(m["skill"].split("/")[0] for m in methods)}
+        assert set(receipt.get("adapter_rules", {})) == expected_ns, (risks, receipt)
         for method in methods:
             ref = method["skill"]
             assert method["scope"] and method["returns"], method
@@ -276,14 +313,16 @@ def check_implementation_methods(scenario, step, state, skills):
             assert path == Path(skills[ref])
             assert path.parent == Path(method["invocation"]["resource_dir"])
             assert f'\nname: {ref.split("/")[1]}\n' in path.read_text(encoding="utf-8")
-            assert method.get("resources"), method
-            for resource in method["resources"]:
+            if ref != deslop_ref:
+                assert method.get("resources"), method
+            for resource in method.get("resources", []):
                 assert (path.parent / resource).read_text(encoding="utf-8").strip(), (ref, resource)
 
     for ref, trigger_risk in [
         (sec_ref, "security_sensitive"),
         (perf_ref, "performance_optimization"),
         (ui_ref, "frontend_ui"),
+        (deslop_ref, "code_cleanup"),
     ]:
         unusable = {"skill_bindings": {ref: "missing/SKILL.md"}}
         invoke("enter", scenario, step, state={**state, **unusable, "risks": []})
@@ -306,6 +345,9 @@ def check_deliver_methods(scenario, state, skills):
         "public_contract",
         "architecture_boundary",
         "adversarial_review",
+        "spec_standards_review",
+        "multi_perspective_consensus",
+        "code_cleanup",
     ]
     cases = [
         ([], []),
@@ -360,6 +402,8 @@ def check_verify_methods(scenario, state, skills):
     review_only = {"feature": "time_boundary", "bug_fix": "cross_platform_reproduction"}[scenario]
     impact = ["affected_callers", "public_contract", "compatibility", "shared_boundary"]
     adversarial = ["adversarial_review", "security_sensitive"]
+    spec_review = "spec_standards_review"
+    consensus = "multi_perspective_consensus"
     benchmark = "performance_benchmark"
     perf_opt = "performance_optimization"
     unrelated = [
@@ -367,6 +411,7 @@ def check_verify_methods(scenario, state, skills):
         "architecture_boundary",
         "api_contract",
         "frontend_ui",
+        "code_cleanup",
         "pr_review_prep",
         "ci_failure",
         "merge_conflict",
@@ -376,6 +421,7 @@ def check_verify_methods(scenario, state, skills):
 
     blast_ref = "pstack/blast-radius"
     interrogate_ref = "pstack/interrogate"
+    code_review_ref = "mattpocock/code-review"
     benchmark_ref = "pstack/benchmark-checklist"
 
     cases = [
@@ -386,6 +432,8 @@ def check_verify_methods(scenario, state, skills):
         ([perf_opt], [benchmark_ref], False, []),
         ([review_only, benchmark], [benchmark_ref], True, []),
         ([review_only, perf_opt], [benchmark_ref], True, []),
+        ([spec_review], [], True, [code_review_ref]),
+        ([consensus], [], True, [blast_ref, interrogate_ref, code_review_ref]),
     ]
     cases += [([label], [], True, [blast_ref]) for label in impact]
     cases += [([label], [], True, [interrogate_ref]) for label in adversarial]
@@ -393,20 +441,24 @@ def check_verify_methods(scenario, state, skills):
         ([review_only, *impact], [], True, [blast_ref]),
         ([review_only, *adversarial], [], True, [interrogate_ref]),
         (["public_contract", "adversarial_review"], [], True, [blast_ref, interrogate_ref]),
+        (["public_contract", spec_review], [], True, [blast_ref, code_review_ref]),
         (["affected_callers", "security_sensitive"], [], True, [blast_ref, interrogate_ref]),
+        (["security_sensitive", spec_review], [], True, [interrogate_ref, code_review_ref]),
         ([benchmark, "public_contract"], [benchmark_ref], True, [blast_ref]),
         ([benchmark, "adversarial_review"], [benchmark_ref], True, [interrogate_ref]),
+        ([benchmark, consensus], [benchmark_ref], True, [blast_ref, interrogate_ref, code_review_ref]),
         (
-            [review_only, benchmark, *impact, *adversarial],
+            [review_only, benchmark, *impact, *adversarial, spec_review, consensus],
             [benchmark_ref],
             True,
-            [blast_ref, interrogate_ref],
+            [blast_ref, interrogate_ref, code_review_ref],
         ),
     ]
 
     for risks, expected_check_methods, review, expected_review_methods in cases:
         request = {**state, "risks": risks}
-        tracks = invoke("enter", scenario, "verify", state=request)["tracks"]
+        receipt = invoke("enter", scenario, "verify", state=request)
+        tracks = receipt["tracks"]
         expected = ["execute_checks", "independent_review"] if review else ["execute_checks"]
         assert [track["id"] for track in tracks] == expected, (risks, tracks)
 
@@ -414,6 +466,11 @@ def check_verify_methods(scenario, state, skills):
         assert [method["skill"] for method in check_methods] == expected_check_methods, (risks, check_methods)
         review_methods = tracks[1].get("methods", []) if review else []
         assert [method["skill"] for method in review_methods] == expected_review_methods, (risks, review_methods)
+        expected_ns = {
+            *(t["skill"].split("/")[0] for t in tracks),
+            *(m["skill"].split("/")[0] for m in [*check_methods, *review_methods]),
+        }
+        assert set(receipt.get("adapter_rules", {})) == expected_ns, (risks, receipt)
 
         for method in [*check_methods, *review_methods]:
             ref = method["skill"]
@@ -434,6 +491,7 @@ def check_verify_methods(scenario, state, skills):
     for ref, trigger_risks, safe_risks in [
         (blast_ref, impact, [review_only]),
         (interrogate_ref, adversarial, [review_only]),
+        (code_review_ref, [spec_review, consensus], [review_only]),
         (benchmark_ref, [benchmark], [review_only]),
     ]:
         unusable = {"skill_bindings": {ref: "missing/SKILL.md"}}
@@ -444,10 +502,13 @@ def check_verify_methods(scenario, state, skills):
     for non_plan_risk in [
         "affected_callers",
         "adversarial_review",
+        "spec_standards_review",
+        "multi_perspective_consensus",
         "security_sensitive",
         "performance_benchmark",
         "performance_optimization",
         "frontend_ui",
+        "code_cleanup",
         "architecture_boundary",
         "api_contract",
         "pr_review_prep",
@@ -1443,6 +1504,7 @@ def main(argv=None):
         "pstack/arena": "SKILL.md",
         "pstack/how": "SKILL.md",
         "pstack/why": "SKILL.md",
+        "pstack/deslop": "SKILL.md",
         "pstack/benchmark-checklist": "SKILL.md",
         "pstack/blast-radius": "scripts/impact.py",
         "pstack/interrogate": "SKILL.md",
@@ -1450,6 +1512,7 @@ def main(argv=None):
         "pstack/fix-ci": "scripts/diagnostics.mjs",
         "pstack/fix-merge-conflicts": "SKILL.md",
         "mattpocock/grill-with-docs": "SKILL.md",
+        "mattpocock/code-review": "SKILL.md",
         "addyosmani/api-and-interface-design": "SKILL.md",
         "addyosmani/incremental-implementation": "references/shared/definition-of-done.md",
         "addyosmani/security-and-hardening": "references/hardening-patterns.md",
