@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import subprocess
 from shutil import copyfile
 from tempfile import TemporaryDirectory
@@ -21,10 +23,10 @@ STAGE_SKILLS = {
 }
 
 
-def invoke(*args, state=None, raw=None, error=None, cli=CLI):
+def invoke(*args, state=None, raw=None, error=None, cli=CLI, cwd=None):
     result = subprocess.run(
         ["ruby", str(cli), *args], input=raw if raw is not None else json.dumps(state),
-        text=True, encoding="utf-8", capture_output=True,
+        text=True, encoding="utf-8", capture_output=True, cwd=cwd,
     )
     expected_exit = 0 if error is None else 1
     output = result.stdout if error is None else result.stderr
@@ -1479,6 +1481,268 @@ def check_next_input_and_delivery_metadata():
     return "next-input & delivery metadata: replay, rollbacks, partial-start, candidate pairing, status metadata and error boundaries passed"
 
 
+def check_onboarding_skill_and_templates():
+    skill_path = ROOT / "skills/stage-playbook/SKILL.md"
+    snippet_path = ROOT / "templates/AGENTS.snippet.md"
+    template_sh = ROOT / "templates/verify-local.template.sh"
+    readme_path = ROOT / "README.md"
+
+    for required_file in (skill_path, snippet_path, template_sh):
+        assert required_file.is_file(), f"missing onboarding asset: {required_file}"
+
+    raw_bytes = skill_path.read_bytes()
+    assert 0 < len(raw_bytes) < 24 * 1024, f"SKILL.md exceeds 24 KB limit: {len(raw_bytes)} bytes"
+    skill_text = raw_bytes.decode("utf-8")
+    assert skill_text.startswith("---\n"), "SKILL.md must start with YAML frontmatter"
+    parts = skill_text.split("\n---\n", 1)
+    assert len(parts) == 2, "SKILL.md frontmatter closing delimiter missing"
+    fm_yaml = parts[0][4:]
+    body = parts[1]
+
+    fm_proc = subprocess.run(
+        ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load($stdin.read))"],
+        input=fm_yaml, text=True, encoding="utf-8", capture_output=True, check=True,
+    )
+    frontmatter = json.loads(fm_proc.stdout)
+    assert isinstance(frontmatter, dict), frontmatter
+    assert frontmatter.get("name") == "stage-playbook", frontmatter
+    assert isinstance(frontmatter.get("description"), str) and frontmatter["description"].strip(), frontmatter
+
+    for token in (
+        "$STAGE_PLAYBOOK_DIR",
+        "--record-dir",
+        "next-input",
+        "--candidate-file",
+        "--base-dir",
+        "--verify-candidate",
+        "local_ready",
+        "multi_perspective_consensus",
+        "security_sensitive",
+        "performance_optimization",
+        "pr_review_prep",
+        "code_cleanup",
+    ):
+        assert token in body, f"SKILL.md missing expected guidance token: {token}"
+    assert re.search(r'fetch-skills\.sh"?\s+--check', body), "SKILL.md missing fetch-skills.sh --check guidance"
+
+    valid_subcommands = {
+        "validate",
+        "validate-skills",
+        "status",
+        "next-input",
+        "candidate-manifest",
+        "enter",
+        "finish",
+    }
+    cmd_pattern = re.compile(r'(?:workflow_stage\.rb|"\$CLI")\s+([a-z][a-z0-9-]*)')
+    for doc_path in (skill_path, snippet_path, readme_path):
+        doc_text = doc_path.read_text(encoding="utf-8")
+        found = cmd_pattern.findall(doc_text)
+        if doc_path in (skill_path, readme_path):
+            assert found, f"no CLI subcommands found in {doc_path.name}"
+        invalid = [cmd for cmd in found if cmd not in valid_subcommands]
+        assert not invalid, f"obsolete or unknown CLI subcommands in {doc_path.name}: {invalid}"
+
+    snippet_text = snippet_path.read_text(encoding="utf-8")
+    for placeholder in ("<STAGE_PLAYBOOK_DIR>", "<VERIFY_CMD>", "<RECORD_ROOT>", "local_ready", "git push"):
+        assert placeholder in snippet_text, f"AGENTS.snippet.md missing token: {placeholder}"
+
+    sh_syntax = subprocess.run(["sh", "-n", str(template_sh)], text=True, capture_output=True)
+    assert sh_syntax.returncode == 0, sh_syntax.stderr
+
+    with TemporaryDirectory() as directory:
+        tmp = Path(directory)
+
+        # Verify symlinked Skill discovery resolves back to repo root without hardcoded paths.
+        symlink_skill = tmp / ".agents/skills/stage-playbook"
+        symlink_skill.parent.mkdir(parents=True)
+        symlink_skill.symlink_to(skill_path.parent, target_is_directory=True)
+        resolved = subprocess.run(
+            ["ruby", "-e", "puts File.expand_path('../..', File.dirname(File.realpath(ARGV[0])))",
+             str(symlink_skill / "SKILL.md")],
+            text=True, encoding="utf-8", capture_output=True, check=True,
+        ).stdout.strip()
+        assert Path(resolved) == ROOT.resolve(), (resolved, ROOT.resolve())
+
+        # Verify verify-local.template.sh runs in both plain and Git-initialized external repos.
+        biz_plain = tmp / "biz-plain"
+        plain_script = biz_plain / "scripts/verify-local.sh"
+        plain_script.parent.mkdir(parents=True)
+        copyfile(template_sh, plain_script)
+        plain_script.chmod(plain_script.stat().st_mode | stat.S_IXUSR)
+
+        plain_run = subprocess.run([str(plain_script)], cwd=tmp, text=True, capture_output=True)
+        assert plain_run.returncode == 0, plain_run.stderr or plain_run.stdout
+        assert "PASS [git-diff-check]" in plain_run.stdout and "ALL PASS (1/1)" in plain_run.stdout, plain_run.stdout
+
+        bad_arg = subprocess.run([str(plain_script), "--unexpected"], cwd=tmp, text=True, capture_output=True)
+        assert bad_arg.returncode == 2 and "usage:" in bad_arg.stderr, (bad_arg.returncode, bad_arg.stderr)
+
+        biz_git = tmp / "biz-git"
+        git_script = biz_git / "scripts/verify-local.sh"
+        git_script.parent.mkdir(parents=True)
+        copyfile(template_sh, git_script)
+        git_script.chmod(git_script.stat().st_mode | stat.S_IXUSR)
+        subprocess.run(["git", "-C", str(biz_git), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(biz_git), "config", "user.name", "Test User"], check=True)
+        subprocess.run(["git", "-C", str(biz_git), "config", "user.email", "test@example.invalid"], check=True)
+        tracked = biz_git / "app.txt"
+        tracked.write_text("clean line\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(biz_git), "add", "app.txt", "scripts/verify-local.sh"], check=True)
+        subprocess.run(["git", "-C", str(biz_git), "commit", "-q", "-m", "init"], check=True)
+
+        clean_git_run = subprocess.run([str(git_script)], cwd=biz_git, text=True, capture_output=True)
+        assert clean_git_run.returncode == 0 and "ALL PASS (1/1)" in clean_git_run.stdout, clean_git_run.stdout
+
+        tracked.write_text("trailing whitespace   \n", encoding="utf-8")
+        dirty_git_run = subprocess.run([str(git_script)], cwd=biz_git, text=True, capture_output=True)
+        assert dirty_git_run.returncode != 0 and "FAIL [git-diff-check]" in dirty_git_run.stderr, (
+            dirty_git_run.returncode, dirty_git_run.stderr
+        )
+
+    return "onboarding assets: SKILL.md frontmatter, CLI subcommands, symlink locator and templates passed"
+
+
+def check_cross_repo_external_flow():
+    with TemporaryDirectory() as directory:
+        biz_repo = Path(directory) / "external-biz-repo"
+        (biz_repo / "src").mkdir(parents=True)
+        (biz_repo / "tests").mkdir(parents=True)
+        src_file = biz_repo / "src/calc.py"
+        test_file = biz_repo / "tests/test_calc.py"
+        src_file.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+        test_file.write_text("assert True\n", encoding="utf-8")
+        record_rel = ".workflow-skills/run-cross-repo"
+
+        # 1. design
+        design_enter = invoke(
+            "enter", "feature", "design", "--record-dir", record_rel,
+            state={"artifacts": {}, "risks": []}, cwd=biz_repo,
+        )
+        assert [t["skill"] for t in design_enter["tracks"]] == ["mattpocock/grill-with-docs"], design_enter
+        assert "mattpocock" in design_enter.get("adapter_rules", {}), design_enter
+
+        design_next = invoke("next-input", "--record-dir", record_rel, cwd=biz_repo)
+        assert design_next["command"] == "finish" and design_next["step"] == "design", design_next
+        design_next["artifacts"]["brief"] = {
+            "revision": "design-v1",
+            "scope": "Support subtract helper in calc module",
+            "design_decision": "Add pure subtract(a, b) function alongside add(a, b)",
+            "acceptance": {"F1": "subtract(5, 2) returns 3"},
+        }
+        design_finish = invoke(
+            "finish", "feature", "design", "--record-dir", record_rel,
+            state={"artifacts": design_next["artifacts"], "risks": design_next["risks"]}, cwd=biz_repo,
+        )
+        assert design_finish["next"] == "plan", design_finish
+
+        # 2. plan
+        plan_input = invoke("next-input", "--record-dir", record_rel, cwd=biz_repo)
+        assert plan_input["command"] == "enter" and plan_input["step"] == "plan", plan_input
+        plan_enter = invoke("enter", "feature", "plan", "--record-dir", record_rel, state=plan_input, cwd=biz_repo)
+        assert [t["skill"] for t in plan_enter["tracks"]] == ["addyosmani/planning-and-task-breakdown"], plan_enter
+
+        plan_next = invoke("next-input", "--record-dir", record_rel, cwd=biz_repo)
+        plan_next["artifacts"]["plan_record"] = {
+            "brief_revision": "design-v1",
+            "tasks": [{"id": "T1", "scope": "Implement subtract(a, b) and unit test"}],
+            "acceptance_mapping": [{"id": "F1", "tasks": ["T1"], "checks": ["assert subtract(5, 2) == 3"]}],
+            "unresolved": [],
+        }
+        plan_finish = invoke("finish", "feature", "plan", "--record-dir", record_rel, state=plan_next, cwd=biz_repo)
+        assert plan_finish["next"] == "implement", plan_finish
+
+        # 3. implement (with --base-dir . --candidate-file and --verify-candidate)
+        impl_input = invoke("next-input", "--record-dir", record_rel, cwd=biz_repo)
+        impl_enter = invoke("enter", "feature", "implement", "--record-dir", record_rel, state=impl_input, cwd=biz_repo)
+        assert [t["skill"] for t in impl_enter["tracks"]] == ["addyosmani/incremental-implementation"], impl_enter
+
+        src_file.write_text("def add(a, b):\n    return a + b\n\ndef subtract(a, b):\n    return a - b\n", encoding="utf-8")
+        test_file.write_text("from src.calc import subtract\nassert subtract(5, 2) == 3\n", encoding="utf-8")
+
+        impl_finish_input = invoke(
+            "next-input", "--record-dir", record_rel, "--base-dir", ".",
+            "--candidate-file", "src/calc.py", "--candidate-file", "tests/test_calc.py",
+            cwd=biz_repo,
+        )
+        assert impl_finish_input["command"] == "finish" and impl_finish_input["step"] == "implement", impl_finish_input
+        assert impl_finish_input["missing_artifacts"] == [], impl_finish_input
+        candidate = impl_finish_input["artifacts"]["candidate"]
+        assert set(candidate["file_sha256"]) == {"src/calc.py", "tests/test_calc.py"}, candidate
+
+        impl_finish = invoke(
+            "finish", "feature", "implement", "--record-dir", record_rel,
+            "--verify-candidate", "--base-dir", ".", state=impl_finish_input, cwd=biz_repo,
+        )
+        assert impl_finish["next"] == "verify", impl_finish
+
+        # 4. verify (with tamper rejection check + pass)
+        verify_input = invoke("next-input", "--record-dir", record_rel, cwd=biz_repo)
+        verify_enter = invoke(
+            "enter", "feature", "verify", "--record-dir", record_rel,
+            "--verify-candidate", "--base-dir", ".", state=verify_input, cwd=biz_repo,
+        )
+        assert [t["skill"] for t in verify_enter["tracks"]] == ["superpowers/verification-before-completion"], verify_enter
+
+        verify_next = invoke("next-input", "--record-dir", record_rel, cwd=biz_repo)
+        verify_next["artifacts"]["verification_record"] = {
+            "candidate_revision": candidate["revision"],
+            "candidate_file_sha256": candidate["file_sha256"],
+            "acceptance_results": {"F1": "pass"},
+            "findings": [],
+            "verdict": "pass",
+        }
+        original_src = src_file.read_text(encoding="utf-8")
+        src_file.write_text(original_src + "# tampered\n", encoding="utf-8")
+        invoke(
+            "finish", "feature", "verify", "--record-dir", record_rel,
+            "--verify-candidate", "--base-dir", ".", state=verify_next,
+            error="file_sha256 mismatch", cwd=biz_repo,
+        )
+        src_file.write_text(original_src, encoding="utf-8")
+
+        verify_finish = invoke(
+            "finish", "feature", "verify", "--record-dir", record_rel,
+            "--verify-candidate", "--base-dir", ".", state=verify_next, cwd=biz_repo,
+        )
+        assert verify_finish["next"] == "deliver" and verify_finish["verdict"] == "pass", verify_finish
+
+        # 5. deliver (local_ready default without external writes)
+        deliver_input = invoke("next-input", "--record-dir", record_rel, cwd=biz_repo)
+        deliver_enter = invoke(
+            "enter", "feature", "deliver", "--record-dir", record_rel,
+            "--verify-candidate", "--base-dir", ".", state=deliver_input, cwd=biz_repo,
+        )
+        assert [t["skill"] for t in deliver_enter["tracks"]] == ["superpowers/finishing-a-development-branch"], deliver_enter
+
+        deliver_next = invoke("next-input", "--record-dir", record_rel, cwd=biz_repo)
+        deliver_next["artifacts"]["delivery_record"] = {
+            "candidate_revision": candidate["revision"],
+            "candidate_file_sha256": candidate["file_sha256"],
+            "status": "local_ready",
+            "actions": ["verified local suite", "created local commit"],
+            "pending_authorizations": ["git push"],
+        }
+        deliver_finish = invoke(
+            "finish", "feature", "deliver", "--record-dir", record_rel,
+            "--verify-candidate", "--base-dir", ".", state=deliver_next, cwd=biz_repo,
+        )
+        assert deliver_finish["next"] == "done" and deliver_finish["invalidate"] == [], deliver_finish
+
+        # 6. final status and terminal next-input
+        summary = invoke("status", "--record-dir", record_rel, cwd=biz_repo)
+        assert summary["status"] == "done", summary
+        assert summary["completed_steps"] == ["design", "plan", "implement", "verify", "deliver"], summary
+        assert summary["latest_verdict"] == "pass", summary
+        assert summary["failed_events"] == 1, summary
+        assert summary["pending_authorizations"] == ["git push"], summary
+
+        done_next = invoke("next-input", "--record-dir", record_rel, cwd=biz_repo)
+        assert done_next["status"] == "done" and done_next["command"] is None, done_next
+
+    return "cross-repo external flow: full 5-stage feature -> done with --base-dir and --verify-candidate passed"
+
+
 def positive_int(value):
     parsed = int(value)
     if parsed < 1:
@@ -1554,6 +1818,8 @@ def main(argv=None):
         check_next_input_and_delivery_metadata,
         check_candidate_manifest_and_reviews,
         check_fetch_skills_status_error,
+        check_onboarding_skill_and_templates,
+        check_cross_repo_external_flow,
     ]
     if args.jobs == 1:
         messages = [task() for task in tasks]

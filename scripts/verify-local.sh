@@ -34,16 +34,17 @@ run_step() {
 }
 
 check_sh_syntax() {
-    sh -n "$project/scripts/fetch-skills.sh"
-    sh -n "$project/scripts/verify-local.sh"
+    sh -n "$project/scripts/fetch-skills.sh" &&
+        sh -n "$project/scripts/verify-local.sh" &&
+        sh -n "$project/templates/verify-local.template.sh"
 }
 
 check_validate_skills() {
     "$project/scripts/workflow_stage.rb" validate-skills >/dev/null
 }
 check_git_diff() {
-    git -C "$project" diff --check
-    git -C "$project" diff --cached --check
+    git -C "$project" diff --check &&
+        git -C "$project" diff --cached --check
 }
 
 check_privacy_scan() {

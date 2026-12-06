@@ -1,17 +1,111 @@
 # Stage Playbook
 
-Stage Playbook 把功能开发和缺陷修复的阶段交接写成一份 YAML。主 Agent 根据 CLI 返回的清单读取并应用 Skill，收敛各路产物，再用 CLI 核对版本和决定下一步。
+Stage Playbook 是一套适配常见编码 Agent（Claude Code、Codex、Antigravity、Cursor、Pi 等）的外置流程控制器：用固定提交的上游 Skill 仓库、声明式阶段配置（[workflow-stage-config.yaml](workflow-stage-config.yaml)）和确定性门禁 CLI（[workflow_stage.rb](scripts/workflow_stage.rb)），把功能开发与缺陷修复收束为可留档、可核对指纹、不可逆外部写入受控的五阶段流程。
 
 | Playbook | 路线 |
 | --- | --- |
 | 功能开发 `feature` | `design → plan → implement → verify → deliver` |
 | 缺陷修复 `bug_fix` | `diagnose → plan → fix → verify → deliver` |
 
-两条路线共用 `plan`、`verify` 和 `deliver`。每阶段都有默认 Skill。对应标签可启用设计中的架构草图、接口契约与方案比较，诊断中的调用链或历史决策调查，实现/修复中的安全加固、性能优化与前端界面工程方法，计划和验证中的性能测量核查、影响范围、对抗验证与独立分工，以及交付中的 PR 整理、CI 修复、冲突处理、生产发布准备与迁移演进方法。从 [YAML](workflow-stage-config.yaml) 可以看到每条分工的输入、产物、合并说明、回退规则与交付授权护栏。
+两条路线共用 `plan`、`verify` 和 `deliver`。常规任务零标签走默认单线最短路径；命中风险标签时按需叠加专项方法或只读多视角合议。
 
-## 快速开始
+## 3 分钟快速开始
 
-CLI 使用 Ruby 2.6+ 和标准库。获取 Skill 需要 Git，复跑实验和验证脚本需要 Python 3.9+。以下命令从项目根目录运行。
+前置依赖：Ruby 2.6+（标准库，运行 CLI）、Git（获取固定上游 Skill）；复跑本仓验证与实验审计需 Python 3.9+。
+
+### 第 1 步：克隆并获取固定上游 Skill
+
+```sh
+git clone https://github.com/ballball1-1/stage-playbook.git ~/stage-playbook
+cd ~/stage-playbook && ./scripts/fetch-skills.sh
+./scripts/fetch-skills.sh --check
+```
+
+四套上游 checkout 全部干净且匹配固定提交时，`--check` 逐行输出仓库名与提交 SHA 并返回退出码 `0`。
+
+### 第 2 步：接入你的 Agent 与业务仓库（任选其一或叠加）
+
+**方式 A（推荐）：安装开箱即用的驱动 Skill**
+
+将本仓的 [skills/stage-playbook](skills/stage-playbook/SKILL.md) 软链到你的 Agent Skills 目录；通过软链安装时 Skill 会自动穿透定位到 `~/stage-playbook`，无需硬编码路径：
+
+```sh
+# 通用跨平台目录（Codex / Antigravity / Pi 等）
+mkdir -p ~/.agents/skills && ln -s ~/stage-playbook/skills/stage-playbook ~/.agents/skills/stage-playbook
+
+# Claude Code 用户目录（或改为业务仓内 .agents/skills/stage-playbook）
+mkdir -p ~/.claude/skills && ln -s ~/stage-playbook/skills/stage-playbook ~/.claude/skills/stage-playbook
+```
+
+若选择复制而非软链，额外设置环境变量 `export STAGE_PLAYBOOK_DIR=~/stage-playbook` 即可自动定位。
+
+**方式 B：复制跨仓库模板到业务仓库**
+
+1. 将 [templates/AGENTS.snippet.md](templates/AGENTS.snippet.md) 粘贴进业务仓库的 `AGENTS.md` 或 `CLAUDE.md`，替换 `<STAGE_PLAYBOOK_DIR>`、`<VERIFY_CMD>` 与 `<RECORD_ROOT>` 三个占位符。
+2. 若业务仓库尚无单命令本地验证入口，复制 [templates/verify-local.template.sh](templates/verify-local.template.sh) 为业务仓库的 `scripts/verify-local.sh`（`chmod +x scripts/verify-local.sh`），按项目语言替换里面的 lint 与测试步骤。
+3. 把留档目录（如 `.workflow-skills/`）加入业务仓库 `.gitignore`，避免临时证据混入提交。
+
+### 第 3 步：直接对 Agent 这样说
+
+- **常规功能开发（零标签单线最快）**：「用 `stage-playbook` 走 `feature` 流程给导出接口增加 CSV 分隔符选项，常规任务不加风险标签，本地验证通过后创建本地提交，不要 `git push`。」
+- **缺陷修复（先复现定位再回归测试）**：「用 `stage-playbook` 走 `bug_fix` 流程排查并修复筛选竞态问题，先给最小复现与根因再写回归测试，验证全绿后本地提交。」
+- **高风险变更或整理 PR（按需叠加标签）**：「用 `stage-playbook` 走 `feature` 流程重构鉴权中间件，开启 `multi_perspective_consensus`、`security_sensitive` 和 `pr_review_prep`，完成后停在 `local_ready` 等我审阅再决定是否推送开 PR。」
+
+## 高频风险标签速查
+
+90% 的开发场景只需以下标签，完整 18 项条件表见下方[进阶参考](#进阶参考完整条件分工与方法表)：
+
+| 风险标签 | 适用场景 | 触发效果 |
+| --- | --- | --- |
+| 不传 / `[]` | 常规功能与明确 Bug（默认推荐） | 单线最短路径，零额外开销 |
+| `multi_perspective_consensus` | 高复杂度、跨模块或强契约变更 | 仅在只读的 `design` / `diagnose` / `verify` 开启多库并行合议，`plan` / `implement` / `fix` / `deliver` 仍单线 |
+| `security_sensitive` | 鉴权、外部输入、路径安全、敏感数据或供应链 | `implement`/`fix` 叠加安全加固，`verify` 闭环衔接 `interrogate` 对抗复验 |
+| `performance_optimization` | 性能基线剖析、瓶颈定位与优化 | `implement`/`fix` 叠加性能优化，`verify` 闭环衔接 `benchmark-checklist` 测量核查 |
+| `pr_review_prep` | 新建或整理 PR 导读、文件分层与提交建议 | `deliver` 叠加 `make-pr-easy-to-review` |
+| `code_cleanup` | 交出候选前清除冗余注释、异常防守分支与 AI 样板 | `implement`/`fix` 叠加 `deslop`（清理后须复跑验证） |
+
+## 跨仓库外挂完整示例
+
+以下命令在**外部业务仓库根目录**执行，演示如何通过 `next-input`、`--record-dir`、`--base-dir .` 与 `--verify-candidate` 走完 `design → plan → implement → verify → deliver → done`：
+
+```sh
+PLAYBOOK_DIR=~/stage-playbook
+CLI="$PLAYBOOK_DIR/scripts/workflow_stage.rb"
+RECORD_DIR=".workflow-skills/run-csv-delimiter"
+
+# 0. 只读核对四套固定上游 Skill 就绪
+"$PLAYBOOK_DIR/scripts/fetch-skills.sh" --check
+
+# 1. 进入 design（非候选阶段只传 --record-dir，不传 --base-dir / --verify-candidate）
+printf '%s\n' '{"artifacts":{},"risks":[]}' |
+  "$CLI" enter feature design --record-dir "$RECORD_DIR"
+
+# 2. 完成 design（将 brief 合并进 next-input 输出的 JSON 后提交给 finish）
+#    随后直接管道进入 plan、完成 plan 并进入 implement
+"$CLI" next-input --record-dir "$RECORD_DIR" |
+  "$CLI" enter feature plan --record-dir "$RECORD_DIR"
+# （完成 plan 后同理管道进入 implement）
+"$CLI" next-input --record-dir "$RECORD_DIR" |
+  "$CLI" enter feature implement --record-dir "$RECORD_DIR"
+
+# 3. 结束 implement：用 --base-dir . --candidate-file 自动生成业务仓候选文件 SHA-256 并磁盘核对
+"$CLI" next-input --record-dir "$RECORD_DIR" \
+  --base-dir . \
+  --candidate-file src/export.py \
+  --candidate-file tests/test_export.py |
+  "$CLI" finish feature implement --record-dir "$RECORD_DIR" --verify-candidate --base-dir .
+
+# 4. 进入 verify / 完成 verify / 进入 deliver / 完成 deliver（候选相关步骤均带 --verify-candidate --base-dir .）
+"$CLI" next-input --record-dir "$RECORD_DIR" |
+  "$CLI" enter feature verify --record-dir "$RECORD_DIR" --verify-candidate --base-dir .
+
+# 5. 随时只读查看进度、回退计数、交付元数据与待授权项
+"$CLI" status --record-dir "$RECORD_DIR"
+```
+
+### 在本仓本地自检与最小示例
+
+如需直接在本仓库根目录自检配置、依赖与示例入口：
 
 ```sh
 ./scripts/workflow_stage.rb validate
@@ -41,7 +135,7 @@ CLI 检查结构、必填字段和关联版本，按风险筛选分工，并根�
 
 已安装依赖时，可用 `./scripts/fetch-skills.sh --check` 做只读预检。四套 checkout 都干净且处于固定提交时，命令逐行输出仓库名和提交 SHA，退出码为 0。遇到 checkout 缺失、提交不符、工作树有改动或 Git 无法检查状态时，命令报告首个问题并返回非零退出码。`--check` 可独立运行，无需网络或本地安装源。
 
-### 条件分工与方法
+### 进阶参考：完整条件分工与方法表
 
 常规任务在不命中风险标签时保持单线执行；命中对应风险标签才按需启用额外分工或方法：
 
@@ -80,12 +174,14 @@ python3 -B workflow-experiment/audit.py --check-skills
 python3 -B scripts/check-workflow.py
 ```
 
-首条命令可离线运行，核对公开版输入指纹、候选版本哈希、四组冻结计划、四份接手测试和两份独立对照测试，并重算根因、计时和验证出口。历史审计的 `--check-skills` 需要 Addy Osmani 和 Superpowers checkout，以核对当时的入口回执和 Skill 内容指纹（CLI 保持对历史四阶段 `verify → done` 配置的完全向后兼容）。路线检查使用当前配置及四套 checkout，覆盖 27 条绑定、跨库 `adapter_rules` 校验与透出、两条路线的五阶段进入与完成、条件方法与多视角合议、交付验收门禁、历史配置兼容、错误与回退。
+首条命令可离线运行，核对公开版输入指纹、候选版本哈希、四组冻结计划、四份接手测试和两份独立对照测试，并重算根因、计时和验证出口。历史审计的 `--check-skills` 需要 Addy Osmani 和 Superpowers checkout，以核对当时的入口回执和 Skill 内容指纹（CLI 保持对历史四阶段 `verify → done` 配置的完全向后兼容）。路线检查使用当前配置及四套 checkout，覆盖 27 条绑定、跨库 `adapter_rules` 校验与透出、两条路线的五阶段进入与完成、条件方法与多视角合议、交付验收门禁、历史配置兼容、跨仓库外挂端到端流程、上手 Skill 与模板校验、错误与回退。
 
 公开证据保留测试输出里的退出码、断言和失败位置，回溯路径改为相对路径。计时记录改为相对首次派发的偏移，保留派发间隔和冻结时间，可核算时差。复跑会重新执行 Python 测试和 CLI，核对保存的汇总，同时沿用历史定稿时间及交接事件，重新测量需要另行组织规划和接手实验。
 
 ## 目录
 
+- [skills/stage-playbook/SKILL.md](skills/stage-playbook/SKILL.md) · 开箱即用的跨平台驱动 Skill（支持软链自动定位与 `$STAGE_PLAYBOOK_DIR`）
+- [templates/](templates/) · 跨仓库接入片段（[AGENTS.snippet.md](templates/AGENTS.snippet.md)）与通用 POSIX 单命令本地验证模板（[verify-local.template.sh](templates/verify-local.template.sh)）
 - [AGENTS.md](AGENTS.md) · 单命令本地验证入口、可逆自治边界与不可逆动作审批守则（[.github/workflows/ci.yml](.github/workflows/ci.yml) 在无依赖预检与抓取后复用 `scripts/verify-local.sh`）
 - [workflow-stage-config.yaml](workflow-stage-config.yaml) · 两条路线、共用阶段和 Skill 绑定
 - [workflow-execution.md](workflow-execution.md) · CLI 输入、交接与回退协议
