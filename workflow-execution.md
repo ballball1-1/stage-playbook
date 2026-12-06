@@ -54,7 +54,7 @@ printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_h
 
 **外部写入安全护栏**：任何外部写入动作（`git push`、创建/更新/合并 PR、发布上线、删除远端分支、改写历史或破坏性丢弃）必须先获得用户显式授权。未获授权时止于本地就绪状态，将 `delivery_record` 写入快照并完成 `deliver`：
 
-- `delivery_record` 必填字段：`candidate_revision`（须匹配当前 `candidate.revision`）、`status`（非空字符串，如 `local_ready` / `awaiting_authorization` / `delivered`）、`actions`（数组，已完成本地或已授权动作）和 `pending_authorizations`（数组，未获授权而暂缓执行的外部写入项）；可选 `candidate_file_sha256`（若提供须与 `candidate.file_sha256` 一致）。
+- `delivery_record` 必填字段：`candidate_revision`（须匹配当前 `candidate.revision`）、`status`（非空字符串，如 `local_ready` / `awaiting_authorization` / `delivered`）、`actions`（数组，已完成本地或已授权动作）和 `pending_authorizations`（数组，未获授权而暂缓执行的外部写入项）；可选 `candidate_file_sha256`（若提供须与 `candidate.file_sha256` 一致），以及可选元数据 `commit_sha`（7–64 位十六进制字符串）与 `pr_url`（合法 `http(s)://` URL，须含非空有效 host，拒绝内嵌 `userinfo` 凭据、空白/控制字符或越界端口）。
 - 执行 `finish feature deliver` 或 `finish bug_fix deliver` 校验通过后返回 `next: "done"`、`invalidate: []`。若在 `deliver` 中因修 CI 或解冲突引入实质代码改动，应重新验证后再交付，禁止未经重验直接推送。
 
 ## 完成阶段
@@ -104,10 +104,32 @@ printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_h
 - 按序号递增的独立记录文件（如 `001-diagnose-enter.json`、`002-diagnose-finish.json`），内含 `seq`、UTC 时间戳 `recorded_at`、`command`、`playbook`、`step`、`ok`、`exit_code`、输入请求（或解析失败时的 `raw_request`）及完整回执 `receipt`。
 - 追加写入的索引 `index.jsonl`，每条记录摘要当前阶段结果、`verdict`、`next`、`invalidate` 或 `error`。
 
-因采用顺序编号，回退重进同一阶段不会覆盖早期轮次的输入与回执。可随时执行只读汇总命令查看任务当前进度、触发的条件 Skill、回退/失败计数、耗时与待授权项，且不修改目录内容：
+因采用顺序编号，回退重进同一阶段不会覆盖早期轮次的输入与回执。可随时执行只读汇总命令查看任务当前进度、触发的条件 Skill、回退/失败计数、耗时、交付元数据（`commit_sha`、`pr_url`）与待授权项，且不修改目录内容：
 
 ```sh
 ./scripts/workflow_stage.rb status --record-dir .workflow-skills/<run-dir>
+```
+
+也可执行只读续跑输入组装命令 `next-input`，从留档事件中严格按连续序号还原当前有效 `artifacts`（自动跳过失败事件、按步骤作用域与 `invalidate` 清理失效产物、支持中间阶段起步留档，并拒绝空目录、损坏/乱序 JSON、缺失关键回执、外部符号链接逃逸及同一目录混写不同 `playbook`），输出包含 `playbook`、`status`、`command`、`step`、`required_artifacts`、`missing_artifacts`、`artifacts` 与 `risks` 的扁平 JSON，可直接通过管道送入下一步 `enter` / `finish`（终态 `done` / `halt` 时返回 `ok: true` 且 `command: null`）：
+
+```sh
+./scripts/workflow_stage.rb next-input --record-dir .workflow-skills/<run-dir> |
+  ./scripts/workflow_stage.rb enter feature verify --record-dir .workflow-skills/<run-dir>
+```
+
+在 `implement` 或 `fix` 待执行 `finish` 时，支持两种互斥方式自动注入 `artifacts.candidate`，减少手工拼装 JSON：
+
+```sh
+# 方式一：一键指定候选文件（可重复传 --candidate-file，可选 --base-dir DIR）
+./scripts/workflow_stage.rb next-input --record-dir .workflow-skills/<run-dir> \
+  --candidate-file scripts/workflow_stage.rb \
+  --candidate-file scripts/check-workflow.py |
+  ./scripts/workflow_stage.rb finish feature implement --record-dir .workflow-skills/<run-dir> --verify-candidate
+
+# 方式二：直接通过管道或文件复用 candidate-manifest 输出
+./scripts/workflow_stage.rb candidate-manifest scripts/workflow_stage.rb scripts/check-workflow.py |
+  ./scripts/workflow_stage.rb next-input --record-dir .workflow-skills/<run-dir> --candidate-manifest - |
+  ./scripts/workflow_stage.rb finish feature implement --record-dir .workflow-skills/<run-dir> --verify-candidate
 ```
 
 ### 未提交候选指纹与磁盘核对
