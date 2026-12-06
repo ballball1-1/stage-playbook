@@ -44,4 +44,5 @@
 
 - **禁止提交临时证据**：`.workflow-skills/` 已被 `.gitignore` 忽略，任何阶段留档、实测日志或上游 checkout 均不得强制加入 Git 提交。
 - **同步 CLI 审计指纹**：若修改 `scripts/workflow_stage.rb`，必须在同一提交中更新 `workflow-experiment/results/inputs.json` 中 `files["scripts/workflow_stage.rb"]` 的 SHA-256（不得修改冻结的历史配置、候选与汇总）。
-- **默认单线最短路径**：常规任务按五阶段默认分工执行，仅命中对应风险标签时按需启用条件分工或方法；`verify` 与 `deliver` 优先搭配 `candidate-manifest` 和 `--verify-candidate` 锁定候选指纹。
+- **默认单线最短路径与按需多视角合议**：常规任务按五阶段默认单线执行，仅在命中风险标签时按需启用条件分工或方法；高复杂度/强契约任务可在 `design`/`diagnose`/`verify` 传入 `multi_perspective_consensus` 开启只读多库并行合议，`plan`/`implement`/`fix`/`deliver` 始终保持单线并遵循 `enter` 回执透出的 `adapter_rules`。
+- **同指纹复用与二轮定向差量复核**：`verify` 与 `deliver` 优先搭配 `candidate-manifest` / `next-input` 和 `--verify-candidate` 锁定候选指纹；代码未变时 `deliver` 直接复用同一候选指纹的验收证据，不重复全量重跑测试；若首轮 `verify` 触发局部回退，二轮在全量 `./scripts/verify-local.sh` 通过后可对修复差量与阻塞项执行定向独立复核闭环。

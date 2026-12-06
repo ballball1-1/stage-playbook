@@ -20,17 +20,35 @@ skill_bindings:
   superpowers/finishing-a-development-branch: ".workflow-skills/superpowers/skills/finishing-a-development-branch/SKILL.md"
   # https://github.com/mattpocock/skills.git @ fe3b143d813e0d9f0b22531e4e4c5f239745d643
   mattpocock/grill-with-docs: ".workflow-skills/mattpocock-skills/skills/engineering/grill-with-docs/SKILL.md"
+  mattpocock/code-review: ".workflow-skills/mattpocock-skills/skills/engineering/code-review/SKILL.md"
   # https://github.com/michael-denyer/pstack-claude.git @ 659af623a39f8265119e79eff784bf9338f39d58
   pstack/architect: ".workflow-skills/pstack-claude/plugins/pstack/skills/architect/SKILL.md"
   pstack/arena: ".workflow-skills/pstack-claude/plugins/pstack/skills/arena/SKILL.md"
   pstack/how: ".workflow-skills/pstack-claude/plugins/pstack/skills/how/SKILL.md"
   pstack/why: ".workflow-skills/pstack-claude/plugins/pstack/skills/why/SKILL.md"
+  pstack/deslop: ".workflow-skills/pstack-claude/plugins/pstack/skills/deslop/SKILL.md"
   pstack/benchmark-checklist: ".workflow-skills/pstack-claude/plugins/pstack/skills/benchmark-checklist/SKILL.md"
   pstack/blast-radius: ".workflow-skills/pstack-claude/plugins/pstack/skills/blast-radius/SKILL.md"
   pstack/interrogate: ".workflow-skills/pstack-claude/plugins/pstack/skills/interrogate/SKILL.md"
   pstack/make-pr-easy-to-review: ".workflow-skills/pstack-claude/plugins/pstack/skills/make-pr-easy-to-review/SKILL.md"
   pstack/fix-ci: ".workflow-skills/pstack-claude/plugins/pstack/skills/fix-ci/SKILL.md"
   pstack/fix-merge-conflicts: ".workflow-skills/pstack-claude/plugins/pstack/skills/fix-merge-conflicts/SKILL.md"
+# 跨库统一适配规则：由 Stage Playbook 锁定唯一产物与心智模型，消除上游 Skill 自身流程假设冲突。
+adapter_rules:
+  mattpocock:
+    - "所有产出统一汇入当前阶段 JSON 产物（如 brief、verification_record），不单独落盘 GLOSSARY.md、docs/adr/ 或外部票据。"
+    - "非交互式委托分工中不阻塞等待多轮人工追问，直接基于代码库列举关键边界、取舍与推荐方案供主 Agent 裁决。"
+    - "code-review 仅做单评审双轴审查（Spec 与 Standards 分列），未提交候选直接核对工作树差异，规格以 brief/plan_record 为准，不另派嵌套子代理，不因 400 词上限截断精确行号与复现证据。"
+  addyosmani:
+    - "沿用项目既有接口与错误约定（如本仓 CLI 的 snake_case/kebab-case 与平铺 JSON 错误），不强套 HTTP/REST 状态码、分页或分布式 Idempotency-Key 模板。"
+    - "计划与切片进度写入 plan_record 与阶段快照，不在受版本控制仓库内额外创建 tasks/plan.md 或 tasks/todo.md，也不要求每片强制单独提交。"
+  pstack:
+    - "禁用 poteto-mode 自动路由、插件安装流程、隐藏 worktree 自治流及未经授权的多模型并发派发（arena/interrogate 多路派发须经主 Agent 授权）。"
+    - "architect 仅在 design 阶段产出结构草图写入 brief，不越界修改代码；未提交候选核查优先直接读差异与最小实跑，不依赖仅支持已提交区间的外部脚本。"
+    - "make-pr-easy-to-review 用于首次新建 PR 时可直接生成首版 PR 正文，用于已有 PR 时再做导读与历史整理；未经显式授权严禁改写历史或强推。"
+  superpowers:
+    - "finishing-a-development-branch 复用 verify 阶段针对同一候选指纹（candidate_revision / file_sha256）已通过的验证证据，不重复全量重跑未改动代码；对已获显式授权的交付动作直接执行，不再弹出交互菜单。"
+    - "未获人类显式授权时严禁执行 git push、开/合 PR、删远端分支或发布上线，默认止于 delivery_record.status=local_ready。"
 stages:
   design:
     inputs: []
@@ -72,7 +90,7 @@ stages:
           - "../principle-prove-it-works/SKILL.md"
         scope: "至少有两个需要比较的可行设计时，用同一需求和量表逐项比较，记录可取部分和淘汰依据。只产出设计建议。按需读取适用平台映射，经授权才派发。顺序比较须如实注明。禁用 poteto-mode 自动路由、插件流程和实现操作。"
         returns: "候选、逐项评分及证据、推荐与取舍、评审方式"
-    merge: "主 Agent 汇总术语、边界以及适用的架构草图、接口契约和方案比较证据，将设计决策及验收条件写入一份 brief。"
+    merge: "主 Agent 汇总术语、边界以及适用的架构草图、接口契约和方案比较证据（多路并行合议时显式比对各库独有发现与冲突并裁决），将设计决策及验收条件写入一份 brief。"
     output: brief
     required_fields: [revision, scope, design_decision, acceptance]
     exit: "范围、设计决定和验收行为明确，影响验收的疑问已经解决。"
@@ -150,6 +168,10 @@ stages:
             resources: ["references/shared/accessibility-checklist.md"]
             scope: "涉及用户可见的界面、页面布局、组件或交互状态时，遵循项目既有设计系统、清晰组件分层、响应式断点与 WCAG 2.1 AA 构造规则，补齐加载/空态/错误态与键盘焦点可达性。仅用项目已有工具校验，不为校验私自安装额外框架或依赖。"
             returns: "组件与状态分层、设计系统与响应式核对、可访问性自查及未运行检查说明"
+          - when: code_cleanup
+            skill: pstack/deslop
+            scope: "在提交待验候选前，对照基线分支审视本轮改动（含未提交变更），清除冗余注释、异常防守分支、深层嵌套及与周边风格不一致的 AI 样板代码；保持行为与既有安全/兼容边界不变，清理后必须复跑验证命令，任一检查失败则回退对应清理。保持同一实现作者执行，禁用 poteto-mode 自动路由与越界重构。"
+            returns: "清理前后差异摘要（精简项与行数变化）、复跑验证命令及结果"
     merge: "主 Agent 汇总各切片及适用专项方法的证据，提交一个待验候选版本。"
     output: candidate
     required_fields: [revision]
@@ -179,6 +201,10 @@ stages:
             resources: ["references/shared/accessibility-checklist.md"]
             scope: "修复前端视觉、布局、交互状态或界面可访问性缺陷时，保持项目设计系统与响应式一致，覆盖键盘操作、焦点管理及加载/空态/错误态回归检查；仅用项目已有工具验证，不私自安装额外依赖。"
             returns: "受影响界面状态与回归验证、可访问性与响应式核对、未运行检查说明"
+          - when: code_cleanup
+            skill: pstack/deslop
+            scope: "在提交待验候选前，对照基线分支审视本轮修复改动（含未提交变更），清除冗余注释、异常防守分支、深层嵌套及与周边风格不一致的 AI 样板代码；保持修复行为与既有安全/兼容边界不变，清理后必须复跑回归与验证命令，任一检查失败则回退对应清理。保持同一修复作者执行，禁用 poteto-mode 自动路由与越界重构。"
+            returns: "清理前后差异摘要（精简项与行数变化）、复跑回归与验证命令及结果"
     merge: "主 Agent 将失败与通过证据及适用专项记录对照到同一缺陷，提交一个待验候选版本。"
     output: candidate
     required_fields: [revision]
@@ -220,7 +246,11 @@ stages:
               - "../arena/SKILL.md"
             scope: "针对高风险、安全敏感或需对抗挑刺的候选变更，先复述变更意图，再以只读对抗方式尝试击穿实现；仅保留经真实运行（复现命令、失败测试或输出）并在复跑中确认违背意图的发现，剔除未实跑或纯风格意见。按需读取适用平台映射，经授权可多路并行，否则顺序执行并注明实际评审方式。沿用本次独立评审，不另派评审；禁止应用修复、poteto-mode 自动路由和插件安装流程。"
             returns: "意图复述、经实跑复验的发现（命令、输出、违背意图说明及来源）、剔除发现计数与原因、评审方式"
-    merge: "主 Agent 将主验收以及适用的性能核查、影响范围和对抗验证证据汇入同一候选版本的 verification_record。冲突未复验前保留为未通过。"
+          - when: spec_standards_review
+            skill: mattpocock/code-review
+            scope: "针对当前候选与 brief/plan_record 及仓库工程规范（如 AGENTS.md），分 Spec（需求契合与测试覆盖）与 Standards（规范违背与 Fowler 异味基线）双轴独立只读审查，分别报告阻塞与非阻塞发现且不合并两轴排序。未提交候选直接对比工作树差异，规格来源为当前 brief/plan_record（不依赖外部 issue tracker），沿用本次独立评审不另派嵌套子代理，放宽 400 词上限以保留精确文件行号与复现证据。"
+            returns: "Spec 轴发现（阻塞/非阻塞、行号与规格依据）、Standards 轴发现（规范与异味判断）、每轴一行摘要"
+    merge: "主 Agent 将主验收以及适用的性能核查、影响范围、对抗验证与 Spec/Standards 双轴评审证据汇入同一候选版本的 verification_record（多视角并行合议时汇总各视角独有缺陷与重叠项；回退修复后二轮复验按定向差量复核确认闭环）。冲突未复验前保留为未通过。"
     output: verification_record
     required_fields: [candidate_revision, acceptance_results, findings, verdict]
     exit: "所有必验条件通过，阻塞发现已处理。"
@@ -232,12 +262,12 @@ stages:
       - id: finalize_delivery
         when: always
         skill: superpowers/finishing-a-development-branch
-        scope: "仅在当前候选已获 verification_record.verdict=pass 且版本一致时进入交付收尾。核对本地分支、工作树与基线状态，整理变更摘要与可选集成方案；任何外部写入动作（git push、创建/更新/合并 PR、发布上线、删远端分支或改写/丢弃历史）必须先获得用户显式授权。未获授权时止于本地就绪状态，在 delivery_record 中记录已完成的本地检查、交付清单与待授权项。"
+        scope: "仅在当前候选已获 verification_record.verdict=pass 且版本一致时进入交付收尾。复用 verify 阶段针对同一候选指纹已通过的验证证据，代码未变时不重复全量重跑测试；核对本地分支、工作树与基线状态，整理变更摘要与可选集成方案。任何外部写入动作（git push、创建/更新/合并 PR、发布上线、删远端分支或改写/丢弃历史）必须先获得用户显式授权；已获显式授权的动作直接执行不弹交互菜单，未获授权时止于本地就绪状态并在 delivery_record 中记录已完成动作与待授权项。"
         returns: "候选版本、交付状态、分支与工作树检查、已完成动作清单、待用户授权的外部动作"
         methods:
           - when: pr_preparation
             skill: pstack/make-pr-easy-to-review
-            scope: "在不改变代码行为的前提下整理 PR 导读、核心/机械文件划分、风险与验证说明，并提出提交整理方案；未经用户显式授权不得改写历史、强制推送或修改远端 PR，若改写历史须验证树哈希一致。禁用 poteto-mode 自动路由与插件流程。"
+            scope: "在不改变代码行为的前提下整理 PR 导读、核心/机械文件划分、风险与验证说明，并提出提交整理方案；首次新建 PR 时可直接套用该结构生成首版 PR 正文，已有 PR 时再做导读更新与历史整理。未经用户显式授权不得改写历史、强制推送或修改远端 PR，若改写历史须验证树哈希一致。禁用 poteto-mode 自动路由与插件流程。"
             returns: "PR TL;DR 与审阅入口、核心与机械文件清单、风险/测试说明、提交整理建议与树哈希核对（如适用）"
           - when: ci_failure
             skill: pstack/fix-ci
@@ -272,15 +302,17 @@ playbooks:
     brief_fields: [scope, design_decision, acceptance]
     triggers:
       independent_risk: [time_boundary, compatibility]
-      impact_boundary: [affected_callers, public_contract, compatibility, shared_boundary]
-      adversarial_review: [adversarial_review, security_sensitive]
+      impact_boundary: [affected_callers, public_contract, compatibility, shared_boundary, multi_perspective_consensus]
+      adversarial_review: [adversarial_review, security_sensitive, multi_perspective_consensus]
+      spec_standards_review: [spec_standards_review, multi_perspective_consensus]
       performance_benchmark: [performance_benchmark, performance_optimization]
-      architecture_boundary: [architecture_boundary]
-      interface_contract: [api_contract, public_contract]
+      architecture_boundary: [architecture_boundary, multi_perspective_consensus]
+      interface_contract: [api_contract, public_contract, multi_perspective_consensus]
       design_alternatives: [design_alternatives]
       security_hardening: [security_sensitive]
       performance_tuning: [performance_optimization]
       frontend_ui: [frontend_ui]
+      code_cleanup: [code_cleanup]
       pr_preparation: [pr_review_prep]
       ci_failure: [ci_failure]
       merge_conflict: [merge_conflict]
@@ -297,14 +329,16 @@ playbooks:
     brief_fields: [reproduction, expected_behavior, acceptance]
     triggers:
       independent_risk: [cross_platform_reproduction, shared_boundary]
-      impact_boundary: [affected_callers, public_contract, compatibility, shared_boundary]
-      adversarial_review: [adversarial_review, security_sensitive]
+      impact_boundary: [affected_callers, public_contract, compatibility, shared_boundary, multi_perspective_consensus]
+      adversarial_review: [adversarial_review, security_sensitive, multi_perspective_consensus]
+      spec_standards_review: [spec_standards_review, multi_perspective_consensus]
       performance_benchmark: [performance_benchmark, performance_optimization]
-      unclear_call_chain: [unclear_call_chain]
-      unclear_decision_history: [unclear_decision_history]
+      unclear_call_chain: [unclear_call_chain, multi_perspective_consensus]
+      unclear_decision_history: [unclear_decision_history, multi_perspective_consensus]
       security_hardening: [security_sensitive]
       performance_tuning: [performance_optimization]
       frontend_ui: [frontend_ui]
+      code_cleanup: [code_cleanup]
       pr_preparation: [pr_review_prep]
       ci_failure: [ci_failure]
       merge_conflict: [merge_conflict]

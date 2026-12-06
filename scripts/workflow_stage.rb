@@ -65,6 +65,17 @@ def validate_config(config)
           "binding for unconfigured Skill: #{reference}")
     check_binding(bindings[reference], reference)
   end
+  if config.key?("adapter_rules")
+    adapter_rules = config["adapter_rules"]
+    check(adapter_rules.is_a?(Hash), "adapter_rules must be an object")
+    namespaces = specs.map { |spec| spec.fetch("skill").split("/", 2).first }.uniq
+    adapter_rules.each do |namespace, rules|
+      check(namespace.is_a?(String) && namespaces.include?(namespace),
+            "adapter_rules for unconfigured Skill namespace: #{namespace}")
+      check(rules.is_a?(Array) && !rules.empty? && rules.all? { |rule| rule.is_a?(String) && !rule.strip.empty? },
+            "adapter_rules/#{namespace}: expected a nonempty array of strings")
+    end
+  end
   config.fetch("playbooks").each do |name, playbook|
     steps = playbook.fetch("steps")
     verify_index = steps.index("verify")
@@ -827,8 +838,19 @@ def execute(config, command, name, step, request, options = {})
       call["methods"] = resolve_calls(methods, bindings) unless methods.empty?
       calls << call
     end
-    return { step: step, inputs: inputs, output: output, tracks: calls,
-             merge: stage&.fetch("merge"), exit: stage&.fetch("exit") }
+    response = { step: step, inputs: inputs, output: output, tracks: calls,
+                 merge: stage&.fetch("merge"), exit: stage&.fetch("exit") }
+    if config.key?("adapter_rules")
+      used_namespaces = calls.flat_map do |call|
+        [call.fetch("skill"), *call.fetch("methods", []).map { |method| method.fetch("skill") }]
+      end.map { |reference| reference.split("/", 2).first }.uniq
+      matched_rules = used_namespaces.each_with_object({}) do |namespace, rules|
+        list = config["adapter_rules"][namespace]
+        rules[namespace] = list if list
+      end
+      response[:adapter_rules] = matched_rules unless matched_rules.empty?
+    end
+    return response
   end
 
   record = artifact(artifacts, output, requirements.fetch(output, []))

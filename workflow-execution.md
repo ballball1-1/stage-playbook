@@ -21,21 +21,23 @@ printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_h
   ./scripts/workflow_stage.rb enter bug_fix diagnose
 ```
 
-在 `feature design` 中，`architecture_boundary` 启用 `pstack/architect`（勾画两套类型/签名/模块边界草图并确定单一状态归属），`api_contract` 或 `public_contract` 启用 `addyosmani/api-and-interface-design`（明确契约、错误语义、边界校验、兼容性与幂等约定），`design_alternatives` 启用 `pstack/arena`。三者可按需单独或组合启用。对带有 `platform_resources` 的分工，主 Agent 从 `resource_dir` 选择当前平台对应的相对路径并读取映射，只应用与当前范围相符的工具用法，并禁用 `poteto-mode` 自动路由与越界实现。诊断查询保持只读，并限于已授权的代码、提交、PR 或决策记录。设计比较在派发经过授权且工具可用时可独立展开，否则可顺序应用同一量表，并在报告中注明。主 Agent 将各路证据汇入原 `brief`。计划和验证原有的 `independent_risk` 规则继续适用。
+在 `feature design` 中，`architecture_boundary` 启用 `pstack/architect`（勾画两套类型/签名/模块边界草图并确定单一状态归属），`api_contract` 或 `public_contract` 启用 `addyosmani/api-and-interface-design`（明确契约、错误语义、边界校验、兼容性与幂等约定），`design_alternatives` 启用 `pstack/arena`；高复杂度或强契约任务可直接传入 `multi_perspective_consensus` 一次启用三库只读并行合议（Matt 领域边界 + pstack 架构草图 + Addy 接口契约；在 `bug_fix diagnose` 中则启用 Superpowers 根因调查 + `pstack/how` + `pstack/why`）。对带有 `platform_resources` 的分工，主 Agent 从 `resource_dir` 选择当前平台对应的相对路径并读取映射，只应用与当前范围相符的工具用法，并遵守 `enter` 回执透出的 `adapter_rules`（禁用 `poteto-mode` 自动路由、不写 `GLOSSARY.md`/ADR、`tasks/plan.md` 等跨库越界行为）。诊断查询保持只读，并限于已授权的代码、提交、PR 或决策记录。多视角合议或设计比较在派发经过授权且工具可用时可独立并行展开，否则顺序执行并在报告中注明；主 Agent 须显式记录各视角独有发现、重叠与冲突裁决，统一汇入唯一 `brief`。计划和验证原有的 `independent_risk` 规则继续适用。
 
-在 `feature implement` 与 `bug_fix fix` 中，常规任务仍保持单一默认分工且不附加 `methods`；命中专项标签时，在同一实现/修复分工的 `methods` 内按需附带施工约束（保持单作者，不拆并发双写手）：
+在 `feature implement` 与 `bug_fix fix` 中，常规任务与 `multi_perspective_consensus` 任务均保持单一默认分工与单作者节奏（不拆并发双写手）；命中专项标签时，在同一实现/修复分工的 `methods` 内按需附带施工约束：
 
 - 标记 `security_sensitive`：附加 `addyosmani/security-and-hardening`（含 `references/hardening-patterns.md` 与 `references/shared/security-checklist.md`），先明确信任边界与滥用用例再实施加固，并在 `verify` 阶段自动衔接 `pstack/interrogate` 对抗复验。
 - 标记 `performance_optimization`：附加 `addyosmani/performance-optimization`（含 `references/optimization-patterns.md` 与 `references/shared/performance-checklist.md`），按“建基线 → 定位单一瓶颈 → 最小优化 → 同条件复测 → 无收益回退留账”执行，并在 `verify` 阶段自动衔接 `pstack/benchmark-checklist` 核查测量可信度。
 - 标记 `frontend_ui`：附加 `addyosmani/frontend-ui-engineering`（含 `references/shared/accessibility-checklist.md`），遵循既有设计系统、响应式断点、状态完备性与 WCAG 2.1 AA 构造规范，仅用项目现有工具验证。
+- 标记 `code_cleanup`：附加 `pstack/deslop`，由同一实现/修复作者在提交候选前对照基线清除冗余注释、异常防守分支、深层嵌套与 AI 样板代码；严禁削弱安全或兼容边界，清理后须复跑验证命令，任一检查失败则回退对应清理。
 
-两条路线进入 `verify` 时，三类条件方法各司其职且不重复评审：
+两条路线进入 `verify` 时，四类条件方法各司其职且不重复评审：
 
 - 涉及性能提升、延迟、吞吐或回归数据结论时，标记 `performance_benchmark` 或 `performance_optimization`：入口在主验收 `execute_checks` 的 `methods` 内返回 `pstack/benchmark-checklist`，要求在同一验收内完成瓶颈定位、生产态配置、理论上限、错误计数、至少 5 次交替复跑的中位数与波动区间、端到端占比及工作真实执行核查，不额外强制触发独立评审。
-- 涉及调用方、公共契约、兼容性或共享边界时，标记 `affected_callers`、`public_contract`、`compatibility` 或 `shared_boundary`：入口在现有 `independent_review` 的 `methods` 内返回 `pstack/blast-radius`。已提交的候选可运行该方法相对目录下的 `scripts/impact.py BASE HEAD` 获取线索；未提交的候选直接用差异和源码搜索，并以真实调用或最小回归测试检验安全假设。
-- 涉及高风险、安全敏感或需对抗挑刺的变更时，标记 `adversarial_review` 或 `security_sensitive`：入口在现有 `independent_review` 的 `methods` 内返回 `pstack/interrogate`（配套 `in-your-own-words` 与 `arena` 参考）。先复述意图再只读对抗验证，仅保留经实跑复验且违背意图的发现，禁止修改代码；授权且工具支持时可多路并行，否则顺序执行并注明实际评审方式。
+- 涉及调用方、公共契约、兼容性或共享边界时，标记 `affected_callers`、`public_contract`、`compatibility`、`shared_boundary` 或 `multi_perspective_consensus`：入口在现有 `independent_review` 的 `methods` 内返回 `pstack/blast-radius`。已提交的候选可运行该方法相对目录下的 `scripts/impact.py BASE HEAD` 获取线索；未提交的候选直接用差异和源码搜索，并以真实调用或最小回归测试检验安全假设。
+- 涉及高风险、安全敏感或需对抗挑刺的变更时，标记 `adversarial_review`、`security_sensitive` 或 `multi_perspective_consensus`：入口在现有 `independent_review` 的 `methods` 内返回 `pstack/interrogate`（配套 `in-your-own-words` 与 `arena` 参考）。先复述意图再只读对抗验证，仅保留经实跑复验且违背意图的发现，禁止修改代码；授权且工具支持时可多路并行，否则顺序执行并注明实际评审方式。
+- 涉及规格契合、测试覆盖与代码规范双轴审查时，标记 `spec_standards_review` 或 `multi_perspective_consensus`：入口在现有 `independent_review` 的 `methods` 内返回 `mattpocock/code-review`，围绕当前 `brief`/`plan_record` 与仓库规范分 Spec 与 Standards 两轴独立输出阻塞与非阻塞发现（未提交候选直接审工作树差异、不依赖外部 issue tracker、不另派嵌套子代理）。
 
-即使同时命中 `independent_risk`、`impact_boundary` 与 `adversarial_review` 的多个标签，入口也只返回一次 `independent_review`（在 `methods` 中同时列出命中的方法）。主 Agent 将主验收、性能核查、影响范围和对抗验证证据汇入同一候选版本的 `verification_record`。风险标签只影响阶段入口，验收结论仍按既有路由处理。
+即使同时命中 `independent_risk`、`impact_boundary`、`adversarial_review` 与 `spec_standards_review`（含 `multi_perspective_consensus`）的多个标签，入口也只返回一次 `independent_review`（在 `methods` 中同时列出命中的方法）。多视角评审时可将实跑对抗（`blast-radius` + `interrogate`）与双轴规范审查（`code-review`）作为独立只读子代理并行执行，再由主 Agent 汇入同一候选版本的 `verification_record`。**二轮回退定向差量独立复核**：若首轮 `verify` 触发局部 `implementation_gap` 回退并仅对已定位缺陷做小范围修复，二轮复验可在全量 `./scripts/verify-local.sh` 通过的前提下，针对首轮发现的阻塞项与改动差量做定向复核确认闭环，不必冷启动重复整轮多视角泛审。风险标签只影响阶段入口，验收结论仍按既有路由处理。
 
 ## 验收后交付阶段（`deliver`）
 
@@ -44,9 +46,9 @@ printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_h
 1. `artifacts` 包含 `brief`、`plan_record`、`candidate` 和 `verification_record`（且 `plan_record.brief_revision == brief.revision`）；
 2. `verification_record.verdict == "pass"` 且 `verification_record.candidate_revision == candidate.revision`（若附带 `candidate_file_sha256` 或 `reviews`，同样须与当前 `candidate` 一致），防止绕过未通过或过期的验收直接交付。
 
-默认分工 `finalize_delivery` 使用 `superpowers/finishing-a-development-branch`，并在 `methods` 下按风险标签按需启用 5 项互补交付方法（不拆多作者、均禁用 `poteto-mode` 自动路由）：
+默认分工 `finalize_delivery` 使用 `superpowers/finishing-a-development-branch`（复用 `verify` 对同一候选指纹已通过的验证证据不重复全量重跑，对已获显式授权的动作直接执行不弹交互菜单），并在 `methods` 下按风险标签按需启用 5 项互补交付方法（不拆多作者、均遵守 `adapter_rules`）：
 
-- `pr_review_prep` → `pstack/make-pr-easy-to-review`（PR 导读、文件分层与提交整理规划）
+- `pr_review_prep` → `pstack/make-pr-easy-to-review`（首次新建 PR 时可直接套用其导读结构生成首版 PR 正文，已有 PR 时再做导读更新、核心/机械文件分层与提交整理规划）
 - `ci_failure` → `pstack/fix-ci`（附 `scripts/diagnostics.mjs` 与 `../poteto-mode/references/cloud-session-pr-reads.md`，诊断失败 CI 并本地复现）
 - `merge_conflict` → `pstack/fix-merge-conflicts`（最小非交互式消解冲突并复跑构建/测试）
 - `production_launch` → `addyosmani/shipping-and-launch`（附四份共享检查表，核查上线前清单、灰度阈值与回滚预案）
