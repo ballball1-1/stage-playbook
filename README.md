@@ -34,8 +34,8 @@ CLI 检查结构、必填字段和关联版本，按风险筛选分工，并根�
 | --- | --- | --- |
 | [Addy Osmani · Agent Skills](https://github.com/addyosmani/agent-skills) | `e997ac5b9a74eab332d5e9793bb38a38c8cfdd74` | 接口设计、任务拆解、测试设计、逐片实现、安全加固、性能优化、前端界面工程、上线准备与废弃迁移 |
 | [Jesse Vincent · Superpowers](https://github.com/obra/superpowers) | `22f0b463e7a5e579904dd6211a520321035526f7` | 根因调查、回归修复、证据验证、独立评审、分支交付收尾 |
-| [Matt Pocock · Skills](https://github.com/mattpocock/skills) | `fe3b143d813e0d9f0b22531e4e4c5f239745d643` | 设计访谈与领域建模 |
-| [Michael Denyer · pstack](https://github.com/michael-denyer/pstack-claude) | `659af623a39f8265119e79eff784bf9338f39d58` | 架构草图、方案比较、调用链与历史决策调查、性能测量核查、影响范围与对抗验证、PR 整理、CI 修复与合并冲突处理 |
+| [Matt Pocock · Skills](https://github.com/mattpocock/skills) | `fe3b143d813e0d9f0b22531e4e4c5f239745d643` | 设计访谈、领域建模与 Spec/Standards 双轴代码审查 |
+| [Michael Denyer · pstack](https://github.com/michael-denyer/pstack-claude) | `659af623a39f8265119e79eff784bf9338f39d58` | 架构草图、方案比较、调用链与历史决策调查、代码去冗清理、性能测量核查、影响范围与对抗验证、PR 整理、CI 修复与合并冲突处理 |
 
 获取脚本按提交抓取，在被 Git 忽略的 `.workflow-skills/` 下检出整个上游树。保留目录结构可解析 Skill 的相对引用。再次执行时会核对已存在的 checkout 是否干净且处于指定提交，Git 无法检查状态时同样返回非零退出码。已有本地副本时也可执行 `./scripts/fetch-skills.sh --local-from CHECKOUT_ROOT`，其中该目录下有 `addyosmani-agent-skills`、`superpowers`、`mattpocock-skills` 和 `pstack-claude` 四个 Git 仓库。各套 Skill 的版权及许可沿用各自固定提交中的 `LICENSE`，checkout 和 Skill 原文由使用者本地获取。
 
@@ -47,24 +47,26 @@ CLI 检查结构、必填字段和关联版本，按风险筛选分工，并根�
 
 | 路线阶段 | 风险标签 | 选中的 Skill |
 | --- | --- | --- |
-| `feature design` | `architecture_boundary`，跨模块边界、状态归属或结构草图 | `pstack/architect` |
-| `feature design` | `api_contract` 或 `public_contract`，接口契约、错误语义、兼容与幂等 | `addyosmani/api-and-interface-design` |
+| `feature design` | `architecture_boundary` 或 `multi_perspective_consensus`，跨模块边界、状态归属或结构草图 | `pstack/architect` |
+| `feature design` | `api_contract`、`public_contract` 或 `multi_perspective_consensus`，接口契约、错误语义、兼容与幂等 | `addyosmani/api-and-interface-design` |
 | `feature design` | `design_alternatives`，至少两个需要比较的可行方案 | `pstack/arena` |
-| `bug_fix diagnose` | `unclear_call_chain`，需要厘清调用链 | `pstack/how` |
-| `bug_fix diagnose` | `unclear_decision_history`，需要追溯历史依据 | `pstack/why` |
+| `bug_fix diagnose` | `unclear_call_chain` 或 `multi_perspective_consensus`，需要厘清调用链 | `pstack/how` |
+| `bug_fix diagnose` | `unclear_decision_history` 或 `multi_perspective_consensus`，需要追溯历史依据 | `pstack/why` |
 | `feature implement` / `bug_fix fix` | `security_sensitive`，外部输入、鉴权、敏感数据、路径安全或供应链加固 | 现有实现/修复分工内的 `addyosmani/security-and-hardening` |
 | `feature implement` / `bug_fix fix` | `performance_optimization`，性能基线剖析、瓶颈定位与优化 | 现有实现/修复分工内的 `addyosmani/performance-optimization` |
 | `feature implement` / `bug_fix fix` | `frontend_ui`，用户可见界面组件、布局、状态与可访问性构造 | 现有实现/修复分工内的 `addyosmani/frontend-ui-engineering` |
+| `feature implement` / `bug_fix fix` | `code_cleanup`，交出候选前清除冗余注释、异常防守分支与 AI 样板代码 | 现有实现/修复分工内的 `pstack/deslop` |
 | 两条路线的 `verify` | `performance_benchmark` 或 `performance_optimization`，性能提升、延迟、吞吐或回归测量核查 | 主验收 `execute_checks` 内的 `pstack/benchmark-checklist` |
-| 两条路线的 `verify` | `affected_callers`、`public_contract`、`compatibility` 或 `shared_boundary` | 现有独立评审内的 `pstack/blast-radius` |
-| 两条路线的 `verify` | `adversarial_review` 或 `security_sensitive`，高风险/安全敏感对抗挑刺 | 现有独立评审内的 `pstack/interrogate` |
+| 两条路线的 `verify` | `affected_callers`、`public_contract`、`compatibility`、`shared_boundary` 或 `multi_perspective_consensus` | 现有独立评审内的 `pstack/blast-radius` |
+| 两条路线的 `verify` | `adversarial_review`、`security_sensitive` 或 `multi_perspective_consensus`，高风险/安全敏感对抗挑刺 | 现有独立评审内的 `pstack/interrogate` |
+| 两条路线的 `verify` | `spec_standards_review` 或 `multi_perspective_consensus`，Spec 与 Standards 双轴独立审查 | 现有独立评审内的 `mattpocock/code-review` |
 | 两条路线的 `deliver` | `pr_review_prep`，PR 导读、文件分层与提交整理建议 | 交付收尾 `finalize_delivery` 内的 `pstack/make-pr-easy-to-review` |
 | 两条路线的 `deliver` | `ci_failure`，PR 检查失败诊断与定向修复 | 交付收尾 `finalize_delivery` 内的 `pstack/fix-ci` |
 | 两条路线的 `deliver` | `merge_conflict`，非交互式最小合并冲突解决 | 交付收尾 `finalize_delivery` 内的 `pstack/fix-merge-conflicts` |
 | 两条路线的 `deliver` | `production_launch`，生产发布前清单、灰度阈值与回滚预案 | 交付收尾 `finalize_delivery` 内的 `addyosmani/shipping-and-launch` |
 | 两条路线的 `deliver` | `deprecation_migration`，旧接口下线与零停机 Expand/Contract 迁移 | 交付收尾 `finalize_delivery` 内的 `addyosmani/deprecation-and-migration` |
 
-设计阶段的三条条件分工与诊断阶段的两条调查分工均可单独或组合启用。实现与修复阶段的三项专项方法均挂在既有单一实现/修复分工的 `methods` 内，保持单作者改代码且常规任务零开销，其中 `security_sensitive` 与 `performance_optimization` 分别衔接 `verify` 的 `pstack/interrogate` 与 `pstack/benchmark-checklist` 形成端到端闭环。验证阶段中，`performance_benchmark`（含 `performance_optimization`）挂在 `execute_checks` 的 `methods` 内，仅核查性能测量可信度，不额外强制触发独立评审；`blast-radius` 与 `interrogate` 同属 `independent_review` 的 `methods`，同时命中多标签仍只返回一次独立评审。交付阶段 `deliver` 仅在 `verification_record.verdict == "pass"` 且候选版本一致时允许进入与完成，默认止于本地就绪并记录待授权项，任何外部写入（`git push`、开/合 PR、发布上线、删远端分支或改写历史）均须经用户显式授权。所有 pstack 绑定均禁用 `poteto-mode` 自动路由与越界操作。
+设计阶段的三条条件分工与诊断阶段的两条调查分工均可单独或组合启用；高复杂度/强契约任务传入 `multi_perspective_consensus` 时，仅在只读的 `design`（Matt + pstack + Addy 三路）、`diagnose`（Superpowers + `how` + `why`）与 `verify`（`blast-radius` + `interrogate` + `code-review` 共用单一 `independent_review`）开启多库并行合议，而 `plan`、`implement`/`fix` 与 `deliver` 始终保持单线与统一心智模型。实现与修复阶段的四项专项方法（含 `pstack/deslop` 去冗清理）均挂在既有单一实现/修复分工的 `methods` 内，保持单作者改代码且常规任务零开销，其中 `security_sensitive` 与 `performance_optimization` 分别衔接 `verify` 的 `pstack/interrogate` 与 `pstack/benchmark-checklist` 形成端到端闭环。验证阶段中，`performance_benchmark`（含 `performance_optimization`）挂在 `execute_checks` 的 `methods` 内，仅核查性能测量可信度，不额外强制触发独立评审；`blast-radius`、`interrogate` 与 `code-review` 同属 `independent_review` 的 `methods`，同时命中多标签仍只返回一次独立评审。交付阶段 `deliver` 仅在 `verification_record.verdict == "pass"` 且候选版本一致时允许进入与完成，默认止于本地就绪并记录待授权项，任何外部写入（`git push`、开/合 PR、发布上线、删远端分支或改写历史）均须经用户显式授权。跨库裁剪规则统一声明于 [YAML](workflow-stage-config.yaml) 顶层 `adapter_rules` 并在 `enter` 回执中按选中上游自动透出（同时禁用 pstack `poteto-mode` 自动路由与越界操作）。
 
 ## 实验结果与复跑
 
@@ -78,7 +80,7 @@ python3 -B workflow-experiment/audit.py --check-skills
 python3 -B scripts/check-workflow.py
 ```
 
-首条命令可离线运行，核对公开版输入指纹、候选版本哈希、四组冻结计划、四份接手测试和两份独立对照测试，并重算根因、计时和验证出口。历史审计的 `--check-skills` 需要 Addy Osmani 和 Superpowers checkout，以核对当时的入口回执和 Skill 内容指纹（CLI 保持对历史四阶段 `verify → done` 配置的完全向后兼容）。路线检查使用当前配置及四套 checkout，覆盖 25 条绑定、两条路线的五阶段进入与完成、条件方法、交付验收门禁、历史配置兼容、错误与回退。
+首条命令可离线运行，核对公开版输入指纹、候选版本哈希、四组冻结计划、四份接手测试和两份独立对照测试，并重算根因、计时和验证出口。历史审计的 `--check-skills` 需要 Addy Osmani 和 Superpowers checkout，以核对当时的入口回执和 Skill 内容指纹（CLI 保持对历史四阶段 `verify → done` 配置的完全向后兼容）。路线检查使用当前配置及四套 checkout，覆盖 27 条绑定、跨库 `adapter_rules` 校验与透出、两条路线的五阶段进入与完成、条件方法与多视角合议、交付验收门禁、历史配置兼容、错误与回退。
 
 公开证据保留测试输出里的退出码、断言和失败位置，回溯路径改为相对路径。计时记录改为相对首次派发的偏移，保留派发间隔和冻结时间，可核算时差。复跑会重新执行 Python 测试和 CLI，核对保存的汇总，同时沿用历史定稿时间及交接事件，重新测量需要另行组织规划和接手实验。
 
