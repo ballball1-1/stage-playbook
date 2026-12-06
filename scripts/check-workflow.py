@@ -1061,6 +1061,363 @@ def check_fetch_skills_status_error():
     return "fetch-skills: clean parity, corrupt-index failure across all modes, dirty and wrong-commit checks passed"
 
 
+def check_next_input_and_delivery_metadata():
+    base_state = json.loads((ROOT / "examples/feature-plan.json").read_text(encoding="utf-8"))
+    with TemporaryDirectory() as directory:
+        root_tmp = Path(directory)
+        rec = root_tmp / "flow"
+        proj = root_tmp / "proj"
+        proj.mkdir()
+        (proj / "app.rb").write_text("puts :ok\n", encoding="utf-8")
+
+        # 1. Normal progression + direct piping + minimal-input implement preserving brief.
+        invoke("enter", "feature", "design", "--record-dir", str(rec),
+               state={"artifacts": {}, "risks": ["api_contract"]})
+        ni = invoke("next-input", "--record-dir", str(rec))
+        assert ni["playbook"] == "feature" and ni["command"] == "finish" and ni["step"] == "design", ni
+        assert ni["artifacts"] == {} and ni["risks"] == ["api_contract"], ni
+        assert ni["required_artifacts"] == ["brief"] and ni["missing_artifacts"] == ["brief"], ni
+
+        brief = base_state["artifacts"]["brief"]
+        invoke("finish", "feature", "design", "--record-dir", str(rec),
+               state={**ni, "artifacts": {**ni["artifacts"], "brief": brief}})
+        ni_plan_enter = invoke("next-input", "--record-dir", str(rec))
+        assert ni_plan_enter["command"] == "enter" and ni_plan_enter["step"] == "plan", ni_plan_enter
+        assert ni_plan_enter["missing_artifacts"] == [] and ni_plan_enter["artifacts"]["brief"] == brief, ni_plan_enter
+
+        # Direct piping into enter plan.
+        invoke("enter", "feature", "plan", "--record-dir", str(rec), state=ni_plan_enter)
+        ni_plan_finish = invoke("next-input", "--record-dir", str(rec))
+        assert ni_plan_finish["command"] == "finish" and ni_plan_finish["step"] == "plan", ni_plan_finish
+        plan_record = {
+            "brief_revision": brief["revision"],
+            "tasks": ["T1"],
+            "acceptance_mapping": brief["acceptance"],
+            "unresolved": [],
+        }
+        invoke("finish", "feature", "plan", "--record-dir", str(rec),
+               state={**ni_plan_finish, "artifacts": {**ni_plan_finish["artifacts"], "plan_record": plan_record}})
+
+        # Enter implement with MINIMAL artifacts (omitting brief) must NOT lose brief!
+        invoke("enter", "feature", "implement", "--record-dir", str(rec),
+               state={"artifacts": {"plan_record": plan_record}})
+        # Pair with repeatable --candidate-file and --base-dir, then pipe directly to finish implement --verify-candidate.
+        (proj / "helper.rb").write_text("module Helper; end\n", encoding="utf-8")
+        ni_impl_finish = invoke(
+            "next-input", "--record-dir", str(rec),
+            "--base-dir", str(proj), "--candidate-file", "app.rb", "--candidate-file", "helper.rb",
+        )
+        assert ni_impl_finish["command"] == "finish" and ni_impl_finish["step"] == "implement", ni_impl_finish
+        assert ni_impl_finish["missing_artifacts"] == [], ni_impl_finish
+        assert "brief" in ni_impl_finish["artifacts"] and "candidate" in ni_impl_finish["artifacts"], ni_impl_finish
+        cand1 = ni_impl_finish["artifacts"]["candidate"]
+        assert "ok" not in cand1 and cand1["revision"].startswith("sha256:"), cand1
+        assert list(cand1["file_sha256"].keys()) == ["app.rb", "helper.rb"], cand1
+
+        # Also verify --candidate-manifest PATH and --candidate-manifest - parity, plus invalid manifest rejections.
+        manifest_json = invoke("candidate-manifest", "--base-dir", str(proj), "app.rb", "helper.rb")
+        manifest_file = root_tmp / "manifest.json"
+        manifest_file.write_text(json.dumps(manifest_json), encoding="utf-8")
+        ni_from_file = invoke("next-input", "--record-dir", str(rec), "--candidate-manifest", str(manifest_file))
+        ni_from_stdin = invoke("next-input", "--record-dir", str(rec), "--candidate-manifest", "-",
+                               raw=json.dumps(manifest_json))
+        assert ni_from_file == ni_impl_finish and ni_from_stdin == ni_impl_finish, (ni_from_file, ni_from_stdin)
+        invoke("next-input", "--record-dir", str(rec), "--candidate-manifest", "-",
+               raw=json.dumps({"ok": False, "error": "boom"}), error="manifest receipt is not ok")
+        invoke("next-input", "--record-dir", str(rec), "--candidate-manifest", "-",
+               raw=json.dumps({"ok": True, "revision": " sha256:bogus", "file_sha256": manifest_json["file_sha256"]}),
+               error="missing or invalid revision")
+        invoke("next-input", "--record-dir", str(rec), "--candidate-manifest", "-",
+               raw=json.dumps({"ok": True, "revision": "SHA256:bogus", "file_sha256": manifest_json["file_sha256"]}),
+               error="revision does not match file_sha256 manifest")
+
+        invoke("finish", "feature", "implement", "--record-dir", str(rec),
+               "--verify-candidate", "--base-dir", str(proj), state=ni_impl_finish)
+
+        # In-progress non-candidate step rejects both --candidate-file and --candidate-manifest.
+        invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), "--candidate-file", "app.rb",
+               error="candidate input is only valid when next action finishes a candidate-producing step")
+        invoke("next-input", "--record-dir", str(rec), "--candidate-manifest", str(manifest_file),
+               error="candidate input is only valid when next action finishes a candidate-producing step")
+
+        # Failed events interleaved (including CLI typo playbook and malformed JSON) must be ignored by next-input and status.
+        invoke("enter", "feature", "verify", "--record-dir", str(rec), raw="{", error="unexpected")
+        invoke("enter", "featur", "verify", "--record-dir", str(rec), state={"artifacts": {}}, error="featur")
+        ni_verify_enter = invoke("next-input", "--record-dir", str(rec))
+        assert ni_verify_enter["command"] == "enter" and ni_verify_enter["step"] == "verify", ni_verify_enter
+        assert ni_verify_enter["missing_artifacts"] == [], ni_verify_enter
+        assert set(ni_verify_enter["artifacts"]) == {"brief", "plan_record", "candidate"}, ni_verify_enter
+
+        # Multi-round rollbacks: implementation_gap -> sloppy enter implement -> plan_gap -> brief_gap.
+        invoke("enter", "feature", "verify", "--record-dir", str(rec), state=ni_verify_enter)
+        v_impl_gap = {
+            "candidate_revision": cand1["revision"],
+            "acceptance_results": {"F1": "fail"},
+            "findings": ["gap-1"],
+            "verdict": "implementation_gap",
+        }
+        invoke("finish", "feature", "verify", "--record-dir", str(rec),
+               state={**ni_verify_enter, "artifacts": {**ni_verify_enter["artifacts"], "verification_record": v_impl_gap}})
+        ni_after_r1 = invoke("next-input", "--record-dir", str(rec))
+        assert ni_after_r1["command"] == "enter" and ni_after_r1["step"] == "implement", ni_after_r1
+        assert set(ni_after_r1["artifacts"]) == {"brief", "plan_record"}, ni_after_r1
+
+        # Sloppy caller re-entering implement carrying stale candidate must NOT resurrect candidate!
+        invoke("enter", "feature", "implement", "--record-dir", str(rec),
+               state={"artifacts": {"brief": brief, "plan_record": plan_record, "candidate": cand1}})
+        st_sloppy = invoke("status", "--record-dir", str(rec))
+        assert st_sloppy["candidate_revision"] is None, st_sloppy
+        assert st_sloppy["commit_sha"] is None and st_sloppy["pr_url"] is None, st_sloppy
+        ni_sloppy = invoke("next-input", "--record-dir", str(rec))
+        assert "candidate" not in ni_sloppy["artifacts"], ni_sloppy
+
+        # Round 2 -> plan_gap.
+        (proj / "app.rb").write_text("puts :v2\n", encoding="utf-8")
+        ni_r2_finish = invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), "--candidate-file", "app.rb")
+        cand2 = ni_r2_finish["artifacts"]["candidate"]
+        invoke("finish", "feature", "implement", "--record-dir", str(rec), state=ni_r2_finish)
+        ni_r2_verify = invoke("next-input", "--record-dir", str(rec))
+        invoke("enter", "feature", "verify", "--record-dir", str(rec), state=ni_r2_verify)
+        v_plan_gap = {
+            "candidate_revision": cand2["revision"],
+            "acceptance_results": {"F1": "fail"},
+            "findings": ["plan gap"],
+            "verdict": "plan_gap",
+        }
+        invoke("finish", "feature", "verify", "--record-dir", str(rec),
+               state={**ni_r2_verify, "artifacts": {**ni_r2_verify["artifacts"], "verification_record": v_plan_gap}})
+        ni_after_r2 = invoke("next-input", "--record-dir", str(rec))
+        assert ni_after_r2["command"] == "enter" and ni_after_r2["step"] == "plan", ni_after_r2
+        assert set(ni_after_r2["artifacts"]) == {"brief"}, ni_after_r2
+
+        # Round 3 -> recover plan & implement -> pass -> deliver with commit_sha & pr_url.
+        invoke("enter", "feature", "plan", "--record-dir", str(rec), state=ni_after_r2)
+        invoke("finish", "feature", "plan", "--record-dir", str(rec),
+               state={**ni_after_r2, "artifacts": {**ni_after_r2["artifacts"], "plan_record": plan_record}})
+        invoke("enter", "feature", "implement", "--record-dir", str(rec),
+               state=invoke("next-input", "--record-dir", str(rec)))
+        ni_r3_impl = invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), "--candidate-file", "app.rb")
+        invoke("finish", "feature", "implement", "--record-dir", str(rec), state=ni_r3_impl)
+        ni_r3_v = invoke("next-input", "--record-dir", str(rec))
+        invoke("enter", "feature", "verify", "--record-dir", str(rec), state=ni_r3_v)
+        v_pass = {
+            "candidate_revision": cand2["revision"],
+            "acceptance_results": {"F1": "pass"},
+            "findings": [],
+            "verdict": "pass",
+        }
+        invoke("finish", "feature", "verify", "--record-dir", str(rec),
+               state={**ni_r3_v, "artifacts": {**ni_r3_v["artifacts"], "verification_record": v_pass}})
+        ni_del_enter = invoke("next-input", "--record-dir", str(rec))
+        assert ni_del_enter["command"] == "enter" and ni_del_enter["step"] == "deliver", ni_del_enter
+        assert ni_del_enter["missing_artifacts"] == [], ni_del_enter
+        # Enter deliver carrying a draft delivery_record must NOT brick status/next-input once finished cleanly.
+        invoke("enter", "feature", "deliver", "--record-dir", str(rec),
+               state={**ni_del_enter, "artifacts": {**ni_del_enter["artifacts"], "delivery_record": {"commit_sha": "TBD"}}})
+
+        # Invalid commit_sha / pr_url rejected on finish deliver; explicit null and http:// allowed.
+        base_delivery = {
+            "candidate_revision": cand2["revision"],
+            "status": "local_ready",
+            "actions": ["local commit"],
+            "pending_authorizations": ["git push"],
+        }
+        for bad_sha in (12345, True, [], {}, "", "   ", "abcdef", "a" * 65, "xyz1234", "abc\ndef"):
+            bad_del = {**base_delivery, "commit_sha": bad_sha}
+            invoke("finish", "feature", "deliver",
+                   state={**ni_del_enter, "artifacts": {**ni_del_enter["artifacts"], "delivery_record": bad_del}},
+                   error="delivery_record: commit_sha")
+        for bad_url in (
+            123, True, [], "", "   ", "javascript:alert(1)", "file:///etc/passwd",
+            "https://user:pass@example.invalid/org/repo/pull/1", "http://./pr/1",
+            "http://../pr/1", "http://example.com:99999/pr/1", "https://example.com/pr/1\n",
+        ):
+            bad_del = {**base_delivery, "pr_url": bad_url}
+            invoke("finish", "feature", "deliver",
+                   state={**ni_del_enter, "artifacts": {**ni_del_enter["artifacts"], "delivery_record": bad_del}},
+                   error="delivery_record: pr_url")
+        # Explicit null and boundary valid values (7-char, 64-char, http://) succeed.
+        invoke("finish", "feature", "deliver",
+               state={**ni_del_enter, "artifacts": {**ni_del_enter["artifacts"],
+                                                    "delivery_record": {**base_delivery, "commit_sha": None, "pr_url": None}}})
+        invoke("finish", "feature", "deliver",
+               state={**ni_del_enter, "artifacts": {**ni_del_enter["artifacts"],
+                                                    "delivery_record": {**base_delivery, "commit_sha": "4bca8f3", "pr_url": "http://example.com/pr/1"}}})
+        invoke("finish", "feature", "deliver",
+               state={**ni_del_enter, "artifacts": {**ni_del_enter["artifacts"],
+                                                    "delivery_record": {**base_delivery, "commit_sha": "a" * 64}}})
+
+        good_delivery = {
+            **base_delivery,
+            "commit_sha": "4bca8f3010f8a4cfdce9ba34403296eb598dd12b",
+            "pr_url": "https://github.com/example/stage-playbook/pull/2",
+        }
+        invoke("finish", "feature", "deliver", "--record-dir", str(rec),
+               state={**ni_del_enter, "artifacts": {**ni_del_enter["artifacts"], "delivery_record": good_delivery}})
+
+        # Read-only check on status and terminal next-input.
+        before_files = sorted(p.name for p in rec.iterdir())
+        st_done = invoke("status", "--record-dir", str(rec))
+        ni_done = invoke("next-input", "--record-dir", str(rec))
+        assert sorted(p.name for p in rec.iterdir()) == before_files
+        assert st_done["status"] == "done" and st_done["commit_sha"] == good_delivery["commit_sha"], st_done
+        assert st_done["pr_url"] == good_delivery["pr_url"] and st_done["delivery_status"] == "local_ready", st_done
+        assert ni_done["status"] == "done" and ni_done["command"] is None and ni_done["step"] == "done", ni_done
+        invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), "--candidate-file", "app.rb",
+               error="candidate input is only valid when next action finishes a candidate-producing step")
+        invoke("next-input", "--record-dir", str(rec), "--candidate-manifest", str(manifest_file),
+               error="candidate input is only valid when next action finishes a candidate-producing step")
+
+        # Post-deliver verify rollback clears commit_sha, pr_url, delivery_status, and completed_steps.
+        invoke("finish", "feature", "verify", "--record-dir", str(rec),
+               state={**ni_r3_v, "artifacts": {**ni_r3_v["artifacts"],
+                                               "verification_record": {**v_pass, "verdict": "implementation_gap"}}})
+        st_cleared = invoke("status", "--record-dir", str(rec))
+        assert st_cleared["commit_sha"] is None and st_cleared["pr_url"] is None, st_cleared
+        assert st_cleared["delivery_status"] is None and st_cleared["pending_authorizations"] == [], st_cleared
+        assert st_cleared["completed_steps"] == ["design", "plan"], st_cleared
+        assert st_cleared["latest_verdict"] == "implementation_gap", st_cleared
+
+        # Manual backward re-entry to implement (or verify) invalidates verification_record and clears stale latest_verdict.
+        reentry_dir = root_tmp / "manual-reentry"
+        invoke("finish", "feature", "verify", "--record-dir", str(reentry_dir),
+               state={**ni_r3_v, "artifacts": {**ni_r3_v["artifacts"], "verification_record": v_pass}})
+        assert invoke("status", "--record-dir", str(reentry_dir))["latest_verdict"] == "pass"
+        invoke("enter", "feature", "implement", "--record-dir", str(reentry_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan_record}})
+        st_reentry = invoke("status", "--record-dir", str(reentry_dir))
+        assert st_reentry["completed_steps"] == [] and st_reentry["latest_verdict"] is None, st_reentry
+        assert st_reentry["candidate_revision"] is None, st_reentry
+
+        # Halted (blocked) terminal state on next-input.
+        halt_dir = root_tmp / "halted-ni"
+        invoke("finish", "feature", "verify", "--record-dir", str(halt_dir),
+               state={**ni_r3_v, "artifacts": {**ni_r3_v["artifacts"],
+                                               "verification_record": {**v_pass, "verdict": "blocked"}}})
+        ni_halted = invoke("next-input", "--record-dir", str(halt_dir))
+        assert ni_halted["status"] == "halted" and ni_halted["command"] is None and ni_halted["step"] == "halt", ni_halted
+        invoke("next-input", "--record-dir", str(halt_dir), "--base-dir", str(proj), "--candidate-file", "app.rb",
+               error="candidate input is only valid when next action finishes a candidate-producing step")
+
+        # bug_fix playbook next-input + skill_bindings non-carryover + null brief treated as missing.
+        bf_dir = root_tmp / "bugfix-ni"
+        bf_state = json.loads((ROOT / "examples/bug-fix-plan.json").read_text(encoding="utf-8"))
+        invoke("enter", "bug_fix", "diagnose", "--record-dir", str(bf_dir),
+               state={"artifacts": {}, "risks": ["unclear_call_chain"],
+                      "skill_bindings": {"superpowers/systematic-debugging": ".workflow-skills/superpowers/skills/systematic-debugging/SKILL.md"}})
+        ni_bf = invoke("next-input", "--record-dir", str(bf_dir))
+        assert ni_bf["playbook"] == "bug_fix" and ni_bf["command"] == "finish" and ni_bf["step"] == "diagnose", ni_bf
+        assert "skill_bindings" not in ni_bf and ni_bf["risks"] == ["unclear_call_chain"], ni_bf
+        invoke("finish", "bug_fix", "diagnose", "--record-dir", str(bf_dir), state=bf_state)
+        bf_plan = {
+            "brief_revision": bf_state["artifacts"]["brief"]["revision"],
+            "tasks": ["T1"],
+            "acceptance_mapping": bf_state["artifacts"]["brief"]["acceptance"],
+            "unresolved": [],
+        }
+        invoke("finish", "bug_fix", "plan", "--record-dir", str(bf_dir),
+               state={"artifacts": {"brief": bf_state["artifacts"]["brief"], "plan_record": bf_plan}})
+        invoke("enter", "bug_fix", "fix", "--record-dir", str(bf_dir), state={"artifacts": {"plan_record": bf_plan}})
+        ni_bf_fix = invoke("next-input", "--record-dir", str(bf_dir), "--base-dir", str(proj), "--candidate-file", "app.rb")
+        assert ni_bf_fix["command"] == "finish" and ni_bf_fix["step"] == "fix" and ni_bf_fix["missing_artifacts"] == [], ni_bf_fix
+        assert "brief" in ni_bf_fix["artifacts"] and "candidate" in ni_bf_fix["artifacts"], ni_bf_fix
+
+        # Partial-start recording + brief_gap rollback + missing_artifacts.
+        partial_dir = root_tmp / "partial"
+        invoke("finish", "feature", "implement", "--record-dir", str(partial_dir),
+               state={"artifacts": {"plan_record": plan_record, "candidate": cand1}})
+        ni_partial = invoke("next-input", "--record-dir", str(partial_dir))
+        assert ni_partial["command"] == "enter" and ni_partial["step"] == "verify", ni_partial
+        assert ni_partial["missing_artifacts"] == ["brief"], ni_partial
+        invoke("finish", "feature", "verify", "--record-dir", str(partial_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan_record, "candidate": cand1,
+                                    "verification_record": {**v_impl_gap, "verdict": "brief_gap"}}})
+        ni_partial_bg = invoke("next-input", "--record-dir", str(partial_dir))
+        assert ni_partial_bg["command"] == "enter" and ni_partial_bg["step"] == "design", ni_partial_bg
+        assert ni_partial_bg["artifacts"] == {}, ni_partial_bg
+
+        # Error boundaries: all-failed dir, blank args failure, mixed playbooks, duplicate/gapped/swapped/000 seq, symlink escape, missing receipt keys, tampered delivery metadata.
+        only_fail = root_tmp / "only-fail"
+        invoke("enter", "feature", "plan", "--record-dir", str(only_fail), state={"artifacts": {}}, error="missing artifact: brief")
+        assert invoke("status", "--record-dir", str(only_fail))["failed_events"] == 1
+        invoke("next-input", "--record-dir", str(only_fail), error="no successful stage records found")
+
+        blank_fail = root_tmp / "blank-fail"
+        invoke("enter", "", "", "--record-dir", str(blank_fail), state={"artifacts": {}}, error="key not found")
+        assert invoke("status", "--record-dir", str(blank_fail))["failed_events"] == 1
+
+        mixed = root_tmp / "mixed"
+        invoke("enter", "feature", "design", "--record-dir", str(mixed), state={"artifacts": {}})
+        invoke("enter", "bug_fix", "diagnose", "--record-dir", str(mixed), state={"artifacts": {}})
+        invoke("status", "--record-dir", str(mixed), error="mixed playbooks in record_dir")
+        invoke("next-input", "--record-dir", str(mixed), error="mixed playbooks in record_dir")
+
+        dup_seq = root_tmp / "dup-seq"
+        dup_seq.mkdir()
+        copyfile(rec / "001-design-enter.json", dup_seq / "001-design-enter.json")
+        copyfile(rec / "001-design-enter.json", dup_seq / "1-design-enter.json")
+        invoke("status", "--record-dir", str(dup_seq), error="duplicate stage record sequence")
+
+        zero_seq = root_tmp / "zero-seq"
+        zero_seq.mkdir()
+        copyfile(rec / "001-design-enter.json", zero_seq / "000-design-enter.json")
+        invoke("status", "--record-dir", str(zero_seq), error="invalid stage record sequence")
+
+        ext_link = root_tmp / "ext-link"
+        ext_link.mkdir()
+        (ext_link / "001-design-enter.json").symlink_to(rec / "001-design-enter.json")
+        invoke("status", "--record-dir", str(ext_link), error="stage record escapes record_dir")
+
+        dir_collision = root_tmp / "dir-collision"
+        (dir_collision / "001-foo.json").mkdir(parents=True)
+        invoke("enter", "feature", "design", "--record-dir", str(dir_collision), state={"artifacts": {}})
+        assert invoke("status", "--record-dir", str(dir_collision))["current_step"] == "design"
+
+        gapped = root_tmp / "gapped"
+        gapped.mkdir()
+        copyfile(rec / "001-design-enter.json", gapped / "002-design-enter.json")
+        invoke("status", "--record-dir", str(gapped), error="missing stage record sequence")
+
+        swapped = root_tmp / "swapped"
+        swapped.mkdir()
+        raw1 = json.loads((rec / "001-design-enter.json").read_text(encoding="utf-8"))
+        raw1["seq"] = 2
+        (swapped / "001-design-enter.json").write_text(json.dumps(raw1), encoding="utf-8")
+        invoke("next-input", "--record-dir", str(swapped), error="out-of-order stage record sequence")
+
+        missing_receipt = root_tmp / "missing-receipt"
+        missing_receipt.mkdir()
+        raw2 = json.loads((rec / "002-design-finish.json").read_text(encoding="utf-8"))
+        raw2["seq"] = 1
+        raw2["receipt"].pop("next")
+        (missing_receipt / "001-design-finish.json").write_text(json.dumps(raw2), encoding="utf-8")
+        invoke("status", "--record-dir", str(missing_receipt), error="invalid finish receipt")
+
+        tampered_del = root_tmp / "tampered-del"
+        tampered_del.mkdir()
+        del_evt = json.loads((rec / sorted(p.name for p in rec.glob("*-deliver-finish.json"))[-1]).read_text(encoding="utf-8"))
+        del_evt["seq"] = 1
+        del_evt["request"]["artifacts"]["delivery_record"]["commit_sha"] = 999999
+        (tampered_del / "001-deliver-finish.json").write_text(json.dumps(del_evt), encoding="utf-8")
+        invoke("status", "--record-dir", str(tampered_del), error="delivery_record: commit_sha")
+
+        tampered_url = root_tmp / "tampered-url"
+        tampered_url.mkdir()
+        del_evt2 = json.loads((rec / sorted(p.name for p in rec.glob("*-deliver-finish.json"))[-1]).read_text(encoding="utf-8"))
+        del_evt2["seq"] = 1
+        del_evt2["request"]["artifacts"]["delivery_record"]["pr_url"] = "javascript:alert(1)"
+        (tampered_url / "001-deliver-finish.json").write_text(json.dumps(del_evt2), encoding="utf-8")
+        invoke("status", "--record-dir", str(tampered_url), error="delivery_record: pr_url")
+
+        # Flag guardrails on next-input.
+        invoke("next-input", error="usage:")
+        invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), error="--base-dir requires --candidate-file")
+        invoke("next-input", "--record-dir", str(rec), "--candidate-file", "app.rb",
+               "--candidate-manifest", str(manifest_file), error="cannot be combined")
+        invoke("next-input", "extra", "--record-dir", str(rec), error="usage:")
+    return "next-input & delivery metadata: replay, rollbacks, partial-start, candidate pairing, status metadata and error boundaries passed"
+
+
 def positive_int(value):
     parsed = int(value)
     if parsed < 1:
@@ -1131,6 +1488,7 @@ def main(argv=None):
         check_invalid_triggers,
         check_config_compatibility_and_sequence_validation,
         check_record_dir,
+        check_next_input_and_delivery_metadata,
         check_candidate_manifest_and_reviews,
         check_fetch_skills_status_error,
     ]

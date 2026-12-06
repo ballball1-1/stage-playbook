@@ -5,12 +5,29 @@ require "fileutils"
 require "json"
 require "pathname"
 require "time"
+require "uri"
 require "yaml"
 
 CONFIG_PATH = File.expand_path("../workflow-stage-config.yaml", __dir__)
 CONFIG_DIR = File.dirname(CONFIG_PATH)
 TERMINALS = %w[done halt].freeze
+COMMAND_ALLOWED_OPTIONS = {
+  "validate" => [],
+  "validate-skills" => [],
+  "status" => %i[record_dir],
+  "next-input" => %i[record_dir base_dir candidate_files candidate_manifest],
+  "candidate-manifest" => %i[base_dir],
+  "enter" => %i[record_dir verify_candidate base_dir],
+  "finish" => %i[record_dir verify_candidate base_dir]
+}.freeze
+VALUE_OPTIONS = {
+  "--record-dir" => [:record_dir, "a directory path", false],
+  "--base-dir" => [:base_dir, "a directory path", false],
+  "--candidate-file" => [:candidate_files, "a file path", true],
+  "--candidate-manifest" => [:candidate_manifest, "a path or '-'", false]
+}.freeze
 USAGE = "usage: workflow_stage.rb validate | validate-skills | status --record-dir DIR | " \
+        "next-input --record-dir DIR [--candidate-manifest PATH|- | [--base-dir DIR] --candidate-file FILE...] | " \
         "candidate-manifest [--base-dir DIR] FILE... | " \
         "enter PLAYBOOK STEP [--record-dir DIR] [--verify-candidate] [--base-dir DIR] | " \
         "finish PLAYBOOK STEP [--record-dir DIR] [--verify-candidate] [--base-dir DIR]"
@@ -150,21 +167,72 @@ def parse_args(argv)
       stop_options = true
     elsif arg == "--verify-candidate"
       options[:verify_candidate] = true
-    elsif arg == "--record-dir" || arg == "--base-dir"
-      value = argv[index + 1]
-      check(value && !value.strip.empty?, "#{arg} requires a directory path")
-      options[arg == "--record-dir" ? :record_dir : :base_dir] = value
-      index += 1
-    elsif arg.start_with?("--record-dir=", "--base-dir=")
-      flag, value = arg.split("=", 2)
-      check(value && !value.strip.empty?, "#{flag} requires a directory path")
-      options[flag == "--record-dir" ? :record_dir : :base_dir] = value
     else
-      raise ArgumentError, "unknown option: #{arg}"
+      flag, value = arg.include?("=") ? arg.split("=", 2) : [arg, nil]
+      spec = VALUE_OPTIONS[flag]
+      raise ArgumentError, "unknown option: #{arg}" unless spec
+
+      key, expected, repeatable = spec
+      unless arg.include?("=")
+        value = argv[index + 1]
+        index += 1
+      end
+      check(value && !value.strip.empty?, "#{flag} requires #{expected}")
+      repeatable ? ((options[key] ||= []) << value) : (options[key] = value)
     end
     index += 1
   end
   [positional, options]
+end
+
+def deep_copy(value)
+  case value
+  when Hash then value.each_with_object({}) { |(k, v), out| out[k.is_a?(String) ? k.dup : k] = deep_copy(v) }
+  when Array then value.map { |v| deep_copy(v) }
+  when String then value.dup
+  else value
+  end
+end
+
+def load_candidate_manifest_json(path)
+  raw = if path == "-"
+          $stdin.read
+        else
+          check(File.file?(path) && File.readable?(path), "unreadable candidate manifest: #{path}")
+          File.read(path)
+        end
+  parsed = JSON.parse(raw)
+  check(parsed.is_a?(Hash), "candidate_manifest: expected an object")
+  check(!parsed.key?("ok") || parsed["ok"] == true, "candidate_manifest: manifest receipt is not ok")
+  revision = parsed["revision"]
+  check(revision.is_a?(String) && !revision.strip.empty? && revision == revision.strip &&
+        !revision.match?(/[\x00-\x1f\x7f]/),
+        "candidate_manifest: missing or invalid revision")
+  check(parsed.key?("file_sha256"), "candidate_manifest: missing file_sha256")
+  validate_file_sha256_map(parsed["file_sha256"], "candidate.file_sha256")
+  check_manifest_revision_consistency(
+    parsed["file_sha256"], parsed, "candidate: revision does not match file_sha256 manifest"
+  )
+  { "revision" => revision.dup, "file_sha256" => deep_copy(parsed["file_sha256"]) }
+end
+
+def playbook_step_output(config, playbook_name, step)
+  stage = config.fetch("stages")[step]
+  stage ? stage.fetch("output") : config.fetch("playbooks").fetch(playbook_name).fetch("produces").fetch(step)
+end
+
+def playbook_step_inputs(config, playbook_name, step)
+  stage = config.fetch("stages")[step]
+  return stage.fetch("inputs") if stage
+
+  steps = config.fetch("playbooks").fetch(playbook_name).fetch("steps")
+  index = steps.index(step)
+  check(index, "#{playbook_name}: unknown step #{step}")
+  index.zero? ? [] : [playbook_step_output(config, playbook_name, steps[index - 1])]
+end
+
+def playbook_ordered_outputs(config, playbook_name)
+  config.fetch("playbooks").fetch(playbook_name).fetch("steps").map { |step| playbook_step_output(config, playbook_name, step) }
 end
 
 def canonical_manifest_revision(file_sha256)
@@ -193,7 +261,7 @@ end
 
 def check_manifest_revision_consistency(file_sha256, candidate, message)
   revision = candidate.fetch("revision")
-  return unless revision.is_a?(String) && revision.start_with?("sha256:")
+  return unless revision.is_a?(String) && revision.strip.match?(/\Asha256:/i)
 
   expected_rev = canonical_manifest_revision(file_sha256)
   check(revision == expected_rev, message)
@@ -305,6 +373,35 @@ def validate_verification_record(record, candidate)
   end
 end
 
+def validate_delivery_metadata(record)
+  commit_sha = nil
+  if record.key?("commit_sha") && !record["commit_sha"].nil?
+    val = record["commit_sha"]
+    check(val.is_a?(String) && val.match?(/\A[0-9a-fA-F]{7,64}\z/),
+          "delivery_record: commit_sha must be a 7-64 character hex string")
+    commit_sha = val
+  end
+
+  pr_url = nil
+  if record.key?("pr_url") && !record["pr_url"].nil?
+    val = record["pr_url"]
+    check(val.is_a?(String) && !val.empty? && !val.match?(/[\x00-\x1f\x7f\s]/),
+          "delivery_record: pr_url must be a valid http(s) URL")
+    uri = begin
+            URI.parse(val)
+          rescue URI::InvalidURIError
+            nil
+          end
+    valid_port = uri && (uri.port.nil? || (1..65_535).cover?(uri.port))
+    valid_host = uri && uri.host.is_a?(String) && !uri.host.empty? && !%w[. ..].include?(uri.host)
+    check(uri.is_a?(URI::HTTP) && valid_host && uri.userinfo.nil? && valid_port,
+          "delivery_record: pr_url must be a valid http(s) URL")
+    pr_url = val
+  end
+
+  { commit_sha: commit_sha, pr_url: pr_url }
+end
+
 def validate_delivery_record(record, candidate)
   check(record.fetch("candidate_revision") == candidate.fetch("revision"),
         "delivery_record: stale candidate revision")
@@ -315,6 +412,7 @@ def validate_delivery_record(record, candidate)
         "delivery_record: actions must be an array")
   check(record.fetch("pending_authorizations").is_a?(Array),
         "delivery_record: pending_authorizations must be an array")
+  validate_delivery_metadata(record)
   if record.key?("candidate_file_sha256") && !record["candidate_file_sha256"].nil?
     validate_file_sha256_map(record["candidate_file_sha256"], "delivery_record.candidate_file_sha256")
     if candidate.key?("file_sha256")
@@ -333,7 +431,9 @@ def record_stage_event(record_dir, command, name, step, request_parsed, request_
   FileUtils.mkdir_p(record_dir)
   existing_seqs = Dir.children(record_dir).map do |entry|
     match = entry.match(/\A(\d+)-.*\.json\z/)
-    match ? match[1].to_i : 0
+    next 0 unless match && File.file?(File.join(record_dir, entry))
+
+    match[1].to_i
   end
   seq = (existing_seqs.max || 0) + 1
   step_slug = step.to_s.gsub(/[^a-zA-Z0-9_-]/, "_")
@@ -383,34 +483,108 @@ rescue ArgumentError
   nil
 end
 
-def summarize_record_dir(record_dir, config = nil)
+def prune_completed_steps(completed_steps, playbook_steps, cutoff)
+  completed_steps.reject! do |done_step|
+    step_order = playbook_steps.index(done_step)
+    step_order && step_order >= cutoff
+  end
+end
+
+def load_stage_records(record_dir, config)
   check(File.directory?(record_dir), "record_dir is not a directory: #{record_dir}")
+  record_dir_pathname = Pathname.new(File.realpath(record_dir))
   numbered = Dir.children(record_dir).each_with_object([]) do |entry, items|
     match = entry.match(/\A(\d+)-.*\.json\z/)
-    next unless match
-
     path = File.join(record_dir, entry)
-    next unless File.file?(path)
+    next unless match && File.file?(path)
 
-    items << [match[1].to_i, entry, path]
+    real = File.realpath(path)
+    rel = Pathname.new(real).relative_path_from(record_dir_pathname).to_s
+    check(rel != ".." && !rel.start_with?("../"), "stage record escapes record_dir: #{entry}")
+    items << [match[1].to_i, entry, real]
   end.sort_by { |seq, entry, _| [seq, entry] }
   check(!numbered.empty?, "no stage records found in #{record_dir}")
 
-  records = numbered.map do |_, entry, path|
+  seen_seqs = {}
+  dir_playbook = nil
+  playbooks = config.fetch("playbooks")
+  verify_outcomes = config.dig("stages", "verify", "outcomes") || []
+
+  numbered.each_with_index.map do |(file_seq, entry, path), idx|
+    check(file_seq >= 1, "invalid stage record sequence: #{entry}")
+    check(!seen_seqs.key?(file_seq), "duplicate stage record sequence: #{file_seq}")
+    seen_seqs[file_seq] = true
+    check(file_seq == idx + 1, "missing stage record sequence: expected #{idx + 1}, got #{file_seq}")
+
     parsed = JSON.parse(File.read(path))
-    check(parsed.is_a?(Hash) && parsed["receipt"].is_a?(Hash), "invalid stage record: #{entry}")
+    check(parsed.is_a?(Hash), "invalid stage record: #{entry}")
+    check(parsed["seq"].is_a?(Integer) && parsed["seq"] == file_seq,
+          "out-of-order stage record sequence in #{entry}: expected #{file_seq}, got #{parsed['seq'].inspect}")
+
+    command = parsed["command"]
+    ok = parsed["ok"]
+    receipt = parsed["receipt"]
+    pb = parsed["playbook"]
+    step = parsed["step"]
+    check(%w[enter finish].include?(command), "invalid stage record: #{entry} (invalid command)")
+    check(ok == true || ok == false, "invalid stage record: #{entry} (ok must be boolean)")
+    check(receipt.is_a?(Hash) && receipt["ok"] == ok, "invalid stage record: #{entry} (invalid receipt)")
+    check(pb.is_a?(String) && step.is_a?(String), "invalid stage record: #{entry} (missing playbook or step)")
+
+    if ok
+      check(!pb.strip.empty? && !step.strip.empty?, "invalid stage record: #{entry} (missing playbook or step)")
+      check(playbooks.key?(pb), "unknown playbook in record_dir: #{pb}")
+    end
+    if ok || playbooks.key?(pb)
+      dir_playbook ||= pb
+      check(pb == dir_playbook, "mixed playbooks in record_dir: #{dir_playbook} and #{pb}")
+    end
+
+    if ok
+      steps = playbooks.fetch(pb).fetch("steps")
+      check(steps.include?(step), "unknown step #{step} for playbook #{pb} in #{entry}")
+      req = parsed["request"]
+      check(req.is_a?(Hash) && req["artifacts"].is_a?(Hash),
+            "invalid stage record: #{entry} (missing request.artifacts)")
+      check(receipt["step"] == step, "invalid stage record: #{entry} (receipt step mismatch)")
+      if command == "enter"
+        check(receipt["tracks"].is_a?(Array) && receipt["inputs"].is_a?(Array) &&
+              receipt["output"].is_a?(String) && !receipt["output"].strip.empty?,
+              "invalid stage record: #{entry} (invalid enter receipt)")
+      else
+        inv = receipt["invalidate"]
+        check(receipt["next"].is_a?(String) && (steps + TERMINALS).include?(receipt["next"]) &&
+              inv.is_a?(Array) && inv.all? { |item| item.is_a?(String) && !item.strip.empty? },
+              "invalid stage record: #{entry} (invalid finish receipt)")
+        if step == "verify"
+          check(receipt["verdict"].is_a?(String) && verify_outcomes.include?(receipt["verdict"]),
+                "invalid stage record: #{entry} (missing or invalid verify verdict)")
+        end
+      end
+    else
+      check(receipt["error"].is_a?(String) && !receipt["error"].strip.empty?,
+            "invalid stage record: #{entry} (missing error in failed receipt)")
+    end
+
     parsed
   end
+end
+
+def replay_record_dir(record_dir, config)
+  records = load_stage_records(record_dir, config)
 
   playbook = nil
+  last_ok_command = nil
   current_step = nil
   next_step = nil
   completed_steps = []
   triggered_skills = []
   latest_verdict = nil
-  latest_artifacts = {}
+  effective_artifacts = {}
+  latest_risks = []
   rollbacks = 0
   failed_events = 0
+  has_valid_event = false
 
   records.each do |entry|
     if entry["ok"] != true
@@ -418,87 +592,78 @@ def summarize_record_dir(record_dir, config = nil)
       next
     end
 
-    playbook = entry["playbook"] if entry["playbook"].is_a?(String)
+    has_valid_event = true
+    playbook = entry["playbook"]
+    playbook_steps = config.fetch("playbooks").fetch(playbook).fetch("steps")
+    ordered_outputs = playbook_ordered_outputs(config, playbook)
+    verify_idx = playbook_steps.index("verify")
     command = entry["command"]
     step = entry["step"]
+    step_idx = playbook_steps.index(step)
     receipt = entry["receipt"]
     request = entry["request"]
-    if request.is_a?(Hash) && request["artifacts"].is_a?(Hash)
-      latest_artifacts = request["artifacts"].dup
+    req_artifacts = request["artifacts"]
+
+    if command == "finish" && step == "deliver" &&
+       req_artifacts.key?("delivery_record") && !req_artifacts["delivery_record"].nil?
+      check(req_artifacts["delivery_record"].is_a?(Hash), "delivery_record: expected an object")
+      validate_delivery_metadata(req_artifacts["delivery_record"])
     end
 
+    req_artifacts.each { |key, value| effective_artifacts[key] = deep_copy(value) }
+    latest_risks = deep_copy(request["risks"]) if request["risks"].is_a?(Array)
+
     if command == "enter"
+      ordered_outputs[step_idx..-1].each { |out_key| effective_artifacts.delete(out_key) }
+      prune_completed_steps(completed_steps, playbook_steps, step_idx)
+      latest_verdict = nil if verify_idx && step_idx <= verify_idx
+      last_ok_command = "enter"
       current_step = step
       next_step = step
-      tracks = receipt["tracks"]
-      if tracks.is_a?(Array)
-        tracks.each do |track|
-          next unless track.is_a?(Hash)
+      receipt["tracks"].each do |track|
+        next unless track.is_a?(Hash)
 
-          if track["when"] != "always" && track["skill"].is_a?(String)
-            triggered_skills << track["skill"] unless triggered_skills.include?(track["skill"])
-          end
-          methods = track["methods"]
-          next unless methods.is_a?(Array)
+        if track["when"] != "always" && track["skill"].is_a?(String)
+          triggered_skills << track["skill"] unless triggered_skills.include?(track["skill"])
+        end
+        next unless track["methods"].is_a?(Array)
 
-          methods.each do |method|
-            next unless method.is_a?(Hash) && method["skill"].is_a?(String)
+        track["methods"].each do |method|
+          next unless method.is_a?(Hash) && method["skill"].is_a?(String)
 
-            triggered_skills << method["skill"] unless triggered_skills.include?(method["skill"])
-          end
+          triggered_skills << method["skill"] unless triggered_skills.include?(method["skill"])
         end
       end
     elsif command == "finish"
+      ordered_outputs[(step_idx + 1)..-1].each { |out_key| effective_artifacts.delete(out_key) }
+      prune_completed_steps(completed_steps, playbook_steps, step_idx + 1)
+      latest_verdict = nil if verify_idx && step_idx < verify_idx
+      last_ok_command = "finish"
       current_step = step
       next_step = receipt["next"]
       latest_verdict = receipt["verdict"] if receipt.key?("verdict")
       invalidated = receipt["invalidate"]
-      if invalidated.is_a?(Array) && !invalidated.empty?
+      if !invalidated.empty?
         rollbacks += 1
-        invalidated.each { |key| latest_artifacts.delete(key) }
-        playbook_steps = config.is_a?(Hash) ? config.dig("playbooks", playbook, "steps") : nil
-        target_order = playbook_steps.is_a?(Array) ? playbook_steps.index(next_step) : nil
-        if target_order
-          completed_steps.reject! do |done_step|
-            step_order = playbook_steps.index(done_step)
-            step_order && step_order >= target_order
-          end
-        else
-          target_index = completed_steps.index(next_step)
-          completed_steps = completed_steps.take(target_index) if target_index
-        end
+        invalidated.each { |key| effective_artifacts.delete(key) }
+        target_order = playbook_steps.index(next_step)
+        prune_completed_steps(completed_steps, playbook_steps, target_order) if target_order
       else
         completed_steps << step unless completed_steps.include?(step)
       end
     end
   end
 
-  playbook ||= records.last["playbook"]
-  status = if next_step == "done"
-             "done"
-           elsif next_step == "halt"
-             "halted"
-           else
-             "in_progress"
-           end
-
   started_at = records.first["recorded_at"]
   updated_at = records.last["recorded_at"]
   start_time = parse_iso8601(started_at)
   end_time = parse_iso8601(updated_at)
-  elapsed_seconds = start_time && end_time ? [(end_time - start_time).round, 0].max : nil
-
-  candidate = latest_artifacts["candidate"]
-  candidate_revision = candidate.is_a?(Hash) ? candidate["revision"] : nil
-  delivery = latest_artifacts["delivery_record"]
-  delivery_status = delivery.is_a?(Hash) ? delivery["status"] : nil
-  pending_auths = delivery.is_a?(Hash) && delivery["pending_authorizations"].is_a?(Array) ?
-                    delivery["pending_authorizations"] : []
-  last_error = records.last["ok"] == true ? nil : records.last["receipt"]["error"]
+  delivery = effective_artifacts["delivery_record"]
 
   {
-    playbook: playbook,
-    status: status,
+    playbook: playbook || records.last["playbook"],
+    status: next_step == "done" ? "done" : (next_step == "halt" ? "halted" : "in_progress"),
+    last_ok_command: last_ok_command,
     current_step: current_step,
     next_step: next_step,
     completed_steps: completed_steps,
@@ -507,13 +672,100 @@ def summarize_record_dir(record_dir, config = nil)
     rollbacks: rollbacks,
     started_at: started_at,
     updated_at: updated_at,
-    elapsed_seconds: elapsed_seconds,
+    elapsed_seconds: start_time && end_time ? [(end_time - start_time).round, 0].max : nil,
     triggered_skills: triggered_skills,
-    candidate_revision: candidate_revision,
+    artifacts: effective_artifacts,
+    risks: latest_risks,
     latest_verdict: latest_verdict,
-    delivery_status: delivery_status,
+    delivery_metadata: delivery.is_a?(Hash) ? validate_delivery_metadata(delivery) : { commit_sha: nil, pr_url: nil },
+    last_error: records.last["ok"] == true ? nil : records.last["receipt"]["error"],
+    has_valid_event: has_valid_event
+  }
+end
+
+def summarize_record_dir(record_dir, config)
+  state = replay_record_dir(record_dir, config)
+  candidate = state[:artifacts]["candidate"]
+  delivery = state[:artifacts]["delivery_record"]
+  pending_auths = delivery.is_a?(Hash) && delivery["pending_authorizations"].is_a?(Array) ?
+                    deep_copy(delivery["pending_authorizations"]) : []
+
+  {
+    playbook: state[:playbook],
+    status: state[:status],
+    current_step: state[:current_step],
+    next_step: state[:next_step],
+    completed_steps: state[:completed_steps],
+    events_total: state[:events_total],
+    failed_events: state[:failed_events],
+    rollbacks: state[:rollbacks],
+    started_at: state[:started_at],
+    updated_at: state[:updated_at],
+    elapsed_seconds: state[:elapsed_seconds],
+    triggered_skills: state[:triggered_skills],
+    candidate_revision: candidate.is_a?(Hash) ? candidate["revision"] : nil,
+    latest_verdict: state[:latest_verdict],
+    delivery_status: delivery.is_a?(Hash) ? delivery["status"] : nil,
+    commit_sha: state[:delivery_metadata][:commit_sha],
+    pr_url: state[:delivery_metadata][:pr_url],
     pending_authorizations: pending_auths,
-    last_error: last_error
+    last_error: state[:last_error]
+  }
+end
+
+def build_next_input(record_dir, config, options = {})
+  has_files = options.key?(:candidate_files) && !options[:candidate_files].empty?
+  has_manifest = options.key?(:candidate_manifest)
+  check(!(has_files && has_manifest), "--candidate-manifest and --candidate-file cannot be combined")
+  check(!options.key?(:base_dir) || has_files, "--base-dir requires --candidate-file for next-input")
+
+  state = replay_record_dir(record_dir, config)
+  check(state[:has_valid_event], "no successful stage records found in #{record_dir}")
+
+  if TERMINALS.include?(state[:next_step])
+    check(!has_files && !has_manifest,
+          "candidate input is only valid when next action finishes a candidate-producing step")
+    return {
+      playbook: state[:playbook],
+      status: state[:status],
+      command: nil,
+      step: state[:next_step],
+      required_artifacts: [],
+      missing_artifacts: [],
+      artifacts: state[:artifacts],
+      risks: state[:risks]
+    }
+  end
+
+  next_command = state[:last_ok_command] == "enter" ? "finish" : "enter"
+  target_step = state[:last_ok_command] == "enter" ? state[:current_step] : state[:next_step]
+  step_inputs = playbook_step_inputs(config, state[:playbook], target_step)
+  step_output = playbook_step_output(config, state[:playbook], target_step)
+  artifacts = state[:artifacts]
+
+  if has_files || has_manifest
+    check(next_command == "finish" && step_output == "candidate",
+          "candidate input is only valid when next action finishes a candidate-producing step")
+    artifacts["candidate"] = if has_files
+                               manifest = build_candidate_manifest(options[:candidate_files], options[:base_dir] || CONFIG_DIR)
+                               { "revision" => manifest.fetch(:revision), "file_sha256" => manifest.fetch(:file_sha256) }
+                             else
+                               load_candidate_manifest_json(options[:candidate_manifest])
+                             end
+  end
+
+  required = next_command == "enter" ? step_inputs.dup : (step_inputs + [step_output])
+  missing = required.reject { |key| artifacts[key].is_a?(Hash) }
+
+  {
+    playbook: state[:playbook],
+    status: state[:status],
+    command: next_command,
+    step: target_step,
+    required_artifacts: required,
+    missing_artifacts: missing,
+    artifacts: artifacts,
+    risks: state[:risks]
   }
 end
 
@@ -532,14 +784,7 @@ def execute(config, command, name, step, request, options = {})
   requirements["candidate"] = ["revision"]
   stage = stages[step]
   # Scenario-specific steps consume the preceding handoff, if any.
-  inputs = if stage
-             stage.fetch("inputs")
-           elsif index.zero?
-             []
-           else
-             previous = steps[index - 1]
-             stages.key?(previous) ? [stages.fetch(previous).fetch("output")] : [playbook.fetch("produces").fetch(previous)]
-           end
+  inputs = playbook_step_inputs(config, name, step)
   inputs.each { |input| artifact(artifacts, input, requirements.fetch(input, [])) }
   if artifacts.key?("brief") && inputs.include?("plan_record")
     brief = artifact(artifacts, "brief", requirements.fetch("brief"))
@@ -547,7 +792,7 @@ def execute(config, command, name, step, request, options = {})
           "plan_record: stale brief revision")
   end
 
-  output = stage ? stage.fetch("output") : playbook.fetch("produces").fetch(step)
+  output = playbook_step_output(config, name, step)
   candidate_checked = false
   if inputs.include?("candidate")
     verify_candidate_artifact(artifacts.fetch("candidate"), options)
@@ -605,7 +850,7 @@ def execute(config, command, name, step, request, options = {})
                     []
                   else
                     steps.drop(steps.index(target)).map do |affected|
-                      stages[affected]&.fetch("output") || playbook.fetch("produces").fetch(affected)
+                      playbook_step_output(config, name, affected)
                     end
                   end
     return { step: step, verdict: verdict, next: target, invalidate: invalidated }
@@ -621,23 +866,26 @@ begin
   validate_config(config)
   positional, options = parse_args(ARGV)
   command = positional.first
+  allowed = COMMAND_ALLOWED_OPTIONS[command]
+  check(allowed && (options.keys - allowed).empty?, USAGE)
   result = case command
            when "validate"
-             check(positional.length == 1 && options.empty?, USAGE)
+             check(positional.length == 1, USAGE)
              { playbooks: config.fetch("playbooks").keys }
            when "validate-skills"
-             check(positional.length == 1 && options.empty?, USAGE)
+             check(positional.length == 1, USAGE)
              tracks = config.fetch("stages").values.flat_map { |stage| stage.fetch("tracks") }
              specs = tracks.flat_map { |track| skill_specs(track) }
              calls = resolve_calls(specs.uniq { |spec| spec.fetch("skill") },
                                    config.fetch("skill_bindings", {}))
              { skills: calls.to_h { |call| [call.fetch("skill"), call.fetch("invocation").fetch("path")] } }
            when "status"
-             check(positional.length == 1 && options.key?(:record_dir) &&
-                   !options.key?(:verify_candidate) && !options.key?(:base_dir), USAGE)
+             check(positional.length == 1 && options.key?(:record_dir), USAGE)
              summarize_record_dir(options[:record_dir], config)
+           when "next-input"
+             check(positional.length == 1 && options.key?(:record_dir), USAGE)
+             build_next_input(options[:record_dir], config, options)
            when "candidate-manifest"
-             check(!options.key?(:record_dir) && !options.key?(:verify_candidate), USAGE)
              build_candidate_manifest(positional.drop(1), options[:base_dir] || CONFIG_DIR)
            when "enter", "finish"
              check(positional.length == 3, USAGE)
