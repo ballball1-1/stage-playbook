@@ -18,7 +18,6 @@ jobs:
 
       - name: Print tool versions
         run: |
-          ruby --version
           python3 --version
           git --version
 
@@ -29,7 +28,7 @@ jobs:
 
       - name: Validate config and run offline audit without Skill checkouts
         run: |
-          ./scripts/workflow_stage.rb validate
+          ./scripts/workflow_stage.py validate
           python3 -B workflow-experiment/audit.py
 
       - name: Fetch pinned upstream Skills over HTTPS

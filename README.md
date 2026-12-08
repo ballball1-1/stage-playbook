@@ -1,6 +1,6 @@
 # Stage Playbook
 
-Stage Playbook 是一套适配常见编码 Agent（Claude Code、Codex、Antigravity、Cursor、Pi 等）的外置流程控制器：用固定提交的上游 Skill 仓库、声明式阶段配置（[workflow-stage-config.yaml](workflow-stage-config.yaml)）和确定性门禁 CLI（[workflow_stage.rb](scripts/workflow_stage.rb)），把功能开发与缺陷修复收束为可留档、可核对指纹、不可逆外部写入受控的五阶段流程。
+Stage Playbook 是一套适配常见编码 Agent（Claude Code、Codex、Antigravity、Cursor、Pi 等）的外置流程控制器：用固定提交的上游 Skill 仓库、声明式阶段配置（[workflow-stage-config.json](workflow-stage-config.json)）和确定性门禁 CLI（[workflow_stage.py](scripts/workflow_stage.py)），把功能开发与缺陷修复收束为可留档、可核对指纹、不可逆外部写入受控的五阶段流程。
 
 | Playbook | 路线 |
 | --- | --- |
@@ -11,7 +11,7 @@ Stage Playbook 是一套适配常见编码 Agent（Claude Code、Codex、Antigra
 
 ## 3 分钟快速开始
 
-前置依赖：Ruby 2.6+（标准库，运行 CLI）、Git（获取固定上游 Skill）；复跑本仓验证与实验审计需 Python 3.9+。
+前置依赖：Python 3.9+（仅用标准库，零第三方依赖，运行 CLI、本地验证与实验审计）与 Git（获取固定上游 Skill），无需安装 Ruby 或任何 pip 包。
 
 ### 第 1 步：按固定版本 `v0.1.0` 获取 Stage Playbook 与上游 Skill
 
@@ -44,7 +44,7 @@ $STAGE_PLAYBOOK_DIR/scripts/init-repo.sh \
 任务跑完后，可在业务仓根目录生成可直接贴入 PR 正文的 30 秒审稿信任摘要（不含本机路径）：
 
 ```sh
-$STAGE_PLAYBOOK_DIR/scripts/workflow_stage.rb status --record-dir .workflow-skills/runs/<task-slug> --format markdown
+$STAGE_PLAYBOOK_DIR/scripts/workflow_stage.py status --record-dir .workflow-skills/runs/<task-slug> --format markdown
 ```
 
 ## 高频风险标签速查
@@ -66,7 +66,7 @@ $STAGE_PLAYBOOK_DIR/scripts/workflow_stage.rb status --record-dir .workflow-skil
 
 ```sh
 PLAYBOOK_DIR=~/stage-playbook
-CLI="$PLAYBOOK_DIR/scripts/workflow_stage.rb"
+CLI="$PLAYBOOK_DIR/scripts/workflow_stage.py"
 RECORD_DIR=".workflow-skills/run-csv-delimiter"
 
 # 0. 只读核对四套固定上游 Skill 就绪
@@ -105,12 +105,12 @@ printf '%s\n' '{"artifacts":{},"risks":[]}' |
 如需直接在本仓库根目录自检配置、依赖与示例入口：
 
 ```sh
-./scripts/workflow_stage.rb validate
+./scripts/workflow_stage.py validate
 ./scripts/fetch-skills.sh
-./scripts/workflow_stage.rb validate-skills
+./scripts/workflow_stage.py validate-skills
 ./scripts/verify-local.sh
-./scripts/workflow_stage.rb enter feature plan < examples/feature-plan.json
-./scripts/workflow_stage.rb enter bug_fix plan < examples/bug-fix-plan.json
+./scripts/workflow_stage.py enter feature plan < examples/feature-plan.json
+./scripts/workflow_stage.py enter bug_fix plan < examples/bug-fix-plan.json
 ```
 
 两个最小输入从需求或诊断已经形成 `brief` 的时点开始。阶段入口返回 `tracks`，其中的 `invocation.path` 指向原始 `SKILL.md`，`resource_dir` 是其相对资源的起点。主 Agent 读取文件，按适用范围调用其中的方法，再提交包含阶段输出的 JSON 给 `finish`。完整交接及回退示例见 [执行说明](workflow-execution.md)。
@@ -157,13 +157,13 @@ CLI 检查结构、必填字段和关联版本，按风险筛选分工，并根�
 | 两条路线的 `deliver` | `production_launch`，生产发布前清单、灰度阈值与回滚预案 | 交付收尾 `finalize_delivery` 内的 `addyosmani/shipping-and-launch` |
 | 两条路线的 `deliver` | `deprecation_migration`，旧接口下线与零停机 Expand/Contract 迁移 | 交付收尾 `finalize_delivery` 内的 `addyosmani/deprecation-and-migration` |
 
-设计阶段的三条条件分工与诊断阶段的两条调查分工均可单独或组合启用；高复杂度/强契约任务传入 `multi_perspective_consensus` 时，仅在只读的 `design`（Matt + pstack + Addy 三路）、`diagnose`（Superpowers + `how` + `why`）与 `verify`（`blast-radius` + `interrogate` + `code-review` 共用单一 `independent_review`）开启多库并行合议，而 `plan`、`implement`/`fix` 与 `deliver` 始终保持单线与统一心智模型。实现与修复阶段的四项专项方法（含 `pstack/deslop` 去冗清理）均挂在既有单一实现/修复分工的 `methods` 内，保持单作者改代码且常规任务零开销，其中 `security_sensitive` 与 `performance_optimization` 分别衔接 `verify` 的 `pstack/interrogate` 与 `pstack/benchmark-checklist` 形成端到端闭环。验证阶段中，`performance_benchmark`（含 `performance_optimization`）挂在 `execute_checks` 的 `methods` 内，仅核查性能测量可信度，不额外强制触发独立评审；`blast-radius`、`interrogate` 与 `code-review` 同属 `independent_review` 的 `methods`，同时命中多标签仍只返回一次独立评审。交付阶段 `deliver` 仅在 `verification_record.verdict == "pass"` 且候选版本一致时允许进入与完成，默认止于本地就绪并记录待授权项，任何外部写入（`git push`、开/合 PR、发布上线、删远端分支或改写历史）均须经用户显式授权。跨库裁剪规则统一声明于 [YAML](workflow-stage-config.yaml) 顶层 `adapter_rules` 并在 `enter` 回执中按选中上游自动透出（同时禁用 pstack `poteto-mode` 自动路由与越界操作）。
+设计阶段的三条条件分工与诊断阶段的两条调查分工均可单独或组合启用；高复杂度/强契约任务传入 `multi_perspective_consensus` 时，仅在只读的 `design`（Matt + pstack + Addy 三路）、`diagnose`（Superpowers + `how` + `why`）与 `verify`（`blast-radius` + `interrogate` + `code-review` 共用单一 `independent_review`）开启多库并行合议，而 `plan`、`implement`/`fix` 与 `deliver` 始终保持单线与统一心智模型。实现与修复阶段的四项专项方法（含 `pstack/deslop` 去冗清理）均挂在既有单一实现/修复分工的 `methods` 内，保持单作者改代码且常规任务零开销，其中 `security_sensitive` 与 `performance_optimization` 分别衔接 `verify` 的 `pstack/interrogate` 与 `pstack/benchmark-checklist` 形成端到端闭环。验证阶段中，`performance_benchmark`（含 `performance_optimization`）挂在 `execute_checks` 的 `methods` 内，仅核查性能测量可信度，不额外强制触发独立评审；`blast-radius`、`interrogate` 与 `code-review` 同属 `independent_review` 的 `methods`，同时命中多标签仍只返回一次独立评审。交付阶段 `deliver` 仅在 `verification_record.verdict == "pass"` 且候选版本一致时允许进入与完成，默认止于本地就绪并记录待授权项，任何外部写入（`git push`、开/合 PR、发布上线、删远端分支或改写历史）均须经用户显式授权。跨库裁剪规则统一声明于 [JSON](workflow-stage-config.json) 顶层 `adapter_rules` 并在 `enter` 回执中按选中上游自动透出（同时禁用 pstack `poteto-mode` 自动路由与越界操作）。
 
 ## 实验结果与复跑
 
 [打开 HTML 实验报告](workflow-experiment/report.html) · [机器可读汇总](workflow-experiment/results/summary.json)
 
-历史实验使用[当时的配置](workflow-experiment/recorded-stage-config.yaml)，考察规划与接手验收。当前新增的设计、诊断、实现和修复 Skill 尚无对照实验。两场合成实验分别模拟 API 字段兼容和筛选请求竞态。两种规划方式在各场都检出相同的 3 个去重根因。API 场景的 3 个均为注入缺陷，竞态场景的 3 个包含 1 个已知基线缺陷和 2 个只在注入版本里出现的根因。并行组在这两次对照里执行更多检查，定稿分别多用 6.560 秒和 9.384 秒。用时从首次规划派发计到计划冻结，包含调度及合并，不包含接手验收。共同参考实现由实验预置，每个场景每组只观测一次。
+历史实验使用[当时的配置](workflow-experiment/recorded-stage-config.json)，考察规划与接手验收。当前新增的设计、诊断、实现和修复 Skill 尚无对照实验。两场合成实验分别模拟 API 字段兼容和筛选请求竞态。两种规划方式在各场都检出相同的 3 个去重根因。API 场景的 3 个均为注入缺陷，竞态场景的 3 个包含 1 个已知基线缺陷和 2 个只在注入版本里出现的根因。并行组在这两次对照里执行更多检查，定稿分别多用 6.560 秒和 9.384 秒。用时从首次规划派发计到计划冻结，包含调度及合并，不包含接手验收。共同参考实现由实验预置，每个场景每组只观测一次。
 
 ```sh
 python3 -B workflow-experiment/audit.py
@@ -180,10 +180,10 @@ python3 -B scripts/check-workflow.py
 - [skills/stage-playbook/SKILL.md](skills/stage-playbook/SKILL.md) · 开箱即用的跨平台驱动 Skill（支持软链自动定位与 `$STAGE_PLAYBOOK_DIR`）
 - [templates/](templates/) · 跨仓库接入片段（[AGENTS.snippet.md](templates/AGENTS.snippet.md)）与通用 POSIX 单命令本地验证模板（[verify-local.template.sh](templates/verify-local.template.sh)）
 - [AGENTS.md](AGENTS.md) · 单命令本地验证入口、可逆自治边界与不可逆动作审批守则（[.github/workflows/ci.yml](.github/workflows/ci.yml) 在无依赖预检与抓取后复用 `scripts/verify-local.sh`）
-- [workflow-stage-config.yaml](workflow-stage-config.yaml) · 两条路线、共用阶段和 Skill 绑定
+- [workflow-stage-config.json](workflow-stage-config.json) · 两条路线、共用阶段和 Skill 绑定
 - [workflow-execution.md](workflow-execution.md) · CLI 输入、交接与回退协议
 - [examples/](examples/) · 两条路线的起步输入
-- [scripts/](scripts/) · 阶段 CLI（[workflow_stage.rb](scripts/workflow_stage.rb)）、业务仓一键接入（[init-repo.sh](scripts/init-repo.sh)）、依赖获取（[fetch-skills.sh](scripts/fetch-skills.sh)）和本地验证（[verify-local.sh](scripts/verify-local.sh) / [check-workflow.py](scripts/check-workflow.py)）
+- [scripts/](scripts/) · 阶段 CLI（[workflow_stage.py](scripts/workflow_stage.py)）、业务仓一键接入（[init-repo.sh](scripts/init-repo.sh)）、依赖获取（[fetch-skills.sh](scripts/fetch-skills.sh)）和本地验证（[verify-local.sh](scripts/verify-local.sh) / [check-workflow.py](scripts/check-workflow.py)）
 - [workflow-experiment/](workflow-experiment/) · 合成输入、提示词、测试、公开证据和 HTML 报告
 - [VERIFICATION.md](VERIFICATION.md) · 发布包验证记录
 

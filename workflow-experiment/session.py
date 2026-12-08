@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parent
 PROJECT = ROOT.parent
@@ -19,7 +20,7 @@ def read(path):
 def stage(command, scenario, step, artifacts, *, cli):
     state = {"artifacts": artifacts, "risks": SCENARIOS[scenario][2]}
     result = subprocess.run(
-        ["ruby", str(cli), command, scenario, step],
+        [sys.executable, "-B", str(cli), command, scenario, step],
         input=json.dumps(state), text=True, capture_output=True, check=True,
     )
     receipt = json.loads(result.stdout)

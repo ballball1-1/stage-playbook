@@ -1,6 +1,6 @@
 # 阶段 Skill 与备选
 
-下表链接指向核对过的上游 `SKILL.md`。每个阶段列出一个默认方法和一个备选；已接入的条件分工与专项方法另见下表。默认方法的适用范围由 [阶段配置](workflow-stage-config.yaml) 的 `scope` 定义，正式交接由主 Agent 写入当前快照。
+下表链接指向核对过的上游 `SKILL.md`。每个阶段列出一个默认方法和一个备选；已接入的条件分工与专项方法另见下表。默认方法的适用范围由 [阶段配置](workflow-stage-config.json) 的 `scope` 定义，正式交接由主 Agent 写入当前快照。
 
 | 阶段 | 默认及采用范围 | 备选及适用情况 |
 | --- | --- | --- |
@@ -14,7 +14,7 @@
 
 ## 已接入的条件分工与方法
 
-以下条件分工与方法已写入 [YAML](workflow-stage-config.yaml)，常规任务不触发，仅在命中对应风险标签时启用。Addy Osmani 上游固定到 `e997ac5b9a74eab332d5e9793bb38a38c8cfdd74`，[michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) 跨宿主移植版固定到 `659af623a39f8265119e79eff784bf9338f39d58`（参考 [Cursor 上游](https://github.com/cursor/plugins/tree/main/pstack)）。所有 pstack 绑定均禁用 `poteto-mode` 自动路由、插件流程与越界代码修改。
+以下条件分工与方法已写入 [JSON 配置](workflow-stage-config.json)，常规任务不触发，仅在命中对应风险标签时启用。Addy Osmani 上游固定到 `e997ac5b9a74eab332d5e9793bb38a38c8cfdd74`，[michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) 跨宿主移植版固定到 `659af623a39f8265119e79eff784bf9338f39d58`（参考 [Cursor 上游](https://github.com/cursor/plugins/tree/main/pstack)）。所有 pstack 绑定均禁用 `poteto-mode` 自动路由、插件流程与越界代码修改。
 
 | Skill | 路线与条件 | 应用范围与交接 |
 | --- | --- | --- |
@@ -37,11 +37,11 @@
 | [`addyosmani/shipping-and-launch`](https://github.com/addyosmani/agent-skills/blob/e997ac5b9a74eab332d5e9793bb38a38c8cfdd74/skills/shipping-and-launch/SKILL.md) | 两条路线的 `deliver` · `production_launch` | 挂在 `finalize_delivery` 的 `methods` 内（附四份共享检查表）。产出上线前清单核查、特性开关与灰度阈值、错误预算门禁、监控项与回滚预案；真实部署与开关放量须获用户显式授权。 |
 | [`addyosmani/deprecation-and-migration`](https://github.com/addyosmani/agent-skills/blob/e997ac5b9a74eab332d5e9793bb38a38c8cfdd74/skills/deprecation-and-migration/SKILL.md) | 两条路线的 `deliver` · `deprecation_migration` | 挂在 `finalize_delivery` 的 `methods` 内。核对替代方案就绪度、消费者迁移说明、Expand/Migrate/Contract 阶段顺序、分批回填与已测 `down` 路径及零使用核验条件；生产迁移与破坏性删除须获用户显式授权。 |
 
-设计阶段的三项条件分工与诊断阶段的两项调查分工均可各自启用或组合并用；高复杂度任务可通过 `multi_perspective_consensus` 在只读的 `design`、`diagnose` 与 `verify` 一键开启多库并行合议（`plan`/`implement`/`fix`/`deliver` 仍保持单线）。实现与修复阶段的四项专项方法挂在既有单一实现/修复分工的 `methods` 下，不引入并发双写手。验证阶段中，`blast-radius`、`interrogate` 与 `code-review` 共享同一个 `independent_review` 分工，命中多标签时仍只返回一次独立评审。交付阶段 `deliver` 仅在 `verification_record.verdict == "pass"` 且候选版本一致时开放，默认与全部条件交付方法共用单一 `finalize_delivery` 分工并严格执行外部写入授权门禁。跨库适配约束集中声明在 [YAML](workflow-stage-config.yaml) 的 `adapter_rules` 并在 `enter` 回执按需透出。主 Agent 读取对应的 `SKILL.md`、适用的平台映射和相对资源，仅在授权范围内使用工具；允许派发时 `design` 多视角、`arena` 或 `verify` 多视角可独立并行，否则顺序执行并注明实际方式。CLI 验证覆盖触发、路径解析和文件读取；影响范围方法的实际试跑见 [验证记录](VERIFICATION.md#verify-影响范围取证试跑)。
+设计阶段的三项条件分工与诊断阶段的两项调查分工均可各自启用或组合并用；高复杂度任务可通过 `multi_perspective_consensus` 在只读的 `design`、`diagnose` 与 `verify` 一键开启多库并行合议（`plan`/`implement`/`fix`/`deliver` 仍保持单线）。实现与修复阶段的四项专项方法挂在既有单一实现/修复分工的 `methods` 下，不引入并发双写手。验证阶段中，`blast-radius`、`interrogate` 与 `code-review` 共享同一个 `independent_review` 分工，命中多标签时仍只返回一次独立评审。交付阶段 `deliver` 仅在 `verification_record.verdict == "pass"` 且候选版本一致时开放，默认与全部条件交付方法共用单一 `finalize_delivery` 分工并严格执行外部写入授权门禁。跨库适配约束集中声明在 [JSON 配置](workflow-stage-config.json) 的 `adapter_rules` 并在 `enter` 回执按需透出。主 Agent 读取对应的 `SKILL.md`、适用的平台映射和相对资源，仅在授权范围内使用工具；允许派发时 `design` 多视角、`arena` 或 `verify` 多视角可独立并行，否则顺序执行并注明实际方式。CLI 验证覆盖触发、路径解析和文件读取；影响范围方法的实际试跑见 [验证记录](VERIFICATION.md#verify-影响范围取证试跑)。
 
 ## 暂未直接绑定的重叠或重依赖候选
 
-以下候选已核对上游正文，因运行依赖过重或职责重叠而暂不直接绑定到 [YAML](workflow-stage-config.yaml)，保留为按需参考：
+以下候选已核对上游正文，因运行依赖过重或职责重叠而暂不直接绑定到 [JSON 配置](workflow-stage-config.json)，保留为按需参考：
 
 | 候选 Skill | 对应阶段 | 暂不直接绑定的原因 |
 | --- | --- | --- |

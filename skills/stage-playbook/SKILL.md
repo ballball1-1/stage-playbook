@@ -1,6 +1,6 @@
 ---
 name: stage-playbook
-description: 使用 Stage Playbook 的确定性阶段门禁 CLI（scripts/workflow_stage.rb）与固定上游 Skill 驱动五阶段功能开发（design → plan → implement → verify → deliver）或缺陷修复（diagnose → plan → fix → verify → deliver），支持跨仓库外挂留档、候选指纹锁定、按需多视角合议与不可逆外部写入门禁。当用户要求按 Stage Playbook 流程开发功能、修复 Bug、重构代码、整理 PR 或规范化跨仓库任务交付时启用。
+description: 使用 Stage Playbook 的确定性阶段门禁 CLI（scripts/workflow_stage.py）与固定上游 Skill 驱动五阶段功能开发（design → plan → implement → verify → deliver）或缺陷修复（diagnose → plan → fix → verify → deliver），支持跨仓库外挂留档、候选指纹锁定、按需多视角合议与不可逆外部写入门禁。当用户要求按 Stage Playbook 流程开发功能、修复 Bug、重构代码、整理 PR 或规范化跨仓库任务交付时启用。
 ---
 
 # Stage Playbook 驱动指南
@@ -11,8 +11,8 @@ description: 使用 Stage Playbook 的确定性阶段门禁 CLI（scripts/workfl
 
 按以下顺序解析 `PLAYBOOK_DIR`：
 
-1. 若环境变量 `$STAGE_PLAYBOOK_DIR` 已设置且 `$STAGE_PLAYBOOK_DIR/scripts/workflow_stage.rb` 存在，直接使用该目录。
-2. 否则，从本 `SKILL.md` 的真实路径（穿透软链）向上两级定位 `../..`；若存在 `scripts/workflow_stage.rb` 即生效。
+1. 若环境变量 `$STAGE_PLAYBOOK_DIR` 已设置且 `$STAGE_PLAYBOOK_DIR/scripts/workflow_stage.py` 存在，直接使用该目录。
+2. 否则，从本 `SKILL.md` 的真实路径（穿透软链）向上两级定位 `../..`；若存在 `scripts/workflow_stage.py` 即生效。
 3. 若两者均未命中（例如仅复制了单个 `SKILL.md` 文件），停止并提示用户执行：
 
 ```sh
@@ -25,14 +25,14 @@ export STAGE_PLAYBOOK_DIR=~/stage-playbook
 
 ```sh
 resolve_playbook_dir() {
-  if [ -n "${STAGE_PLAYBOOK_DIR:-}" ] && [ -f "$STAGE_PLAYBOOK_DIR/scripts/workflow_stage.rb" ]; then
+  if [ -n "${STAGE_PLAYBOOK_DIR:-}" ] && [ -f "$STAGE_PLAYBOOK_DIR/scripts/workflow_stage.py" ]; then
     printf '%s\n' "$STAGE_PLAYBOOK_DIR"
     return 0
   fi
   if [ -n "${1:-}" ] && [ -e "$1" ]; then
-    skill_real=$(ruby -e 'puts File.realpath(ARGV[0])' "$1")
+    skill_real=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1")
     candidate=$(CDPATH= cd -- "$(dirname -- "$skill_real")/../.." && pwd -P)
-    if [ -f "$candidate/scripts/workflow_stage.rb" ]; then
+    if [ -f "$candidate/scripts/workflow_stage.py" ]; then
       printf '%s\n' "$candidate"
       return 0
     fi
@@ -44,7 +44,7 @@ resolve_playbook_dir() {
 定位成功后固定常用变量（跨仓库使用时 `REPO_DIR` 为当前业务仓库根目录）：
 
 ```sh
-CLI="$PLAYBOOK_DIR/scripts/workflow_stage.rb"
+CLI="$PLAYBOOK_DIR/scripts/workflow_stage.py"
 REPO_DIR=$(pwd -P)
 RECORD_DIR="$REPO_DIR/.workflow-skills/run-<task-slug>"
 ```
@@ -135,7 +135,7 @@ printf '%s\n' '{"artifacts":{},"risks":[]}' |
 
 ## 4. 高频风险标签速查
 
-90% 场景只需以下标签，完整 18 项触发条件见 `$PLAYBOOK_DIR/workflow-stage-config.yaml`：
+90% 场景只需以下标签，完整 18 项触发条件见 `$PLAYBOOK_DIR/workflow-stage-config.json`：
 
 | 风险标签 | 适用场景 | 触发增强 |
 | --- | --- | --- |
