@@ -13,53 +13,39 @@ Stage Playbook 是一套适配常见编码 Agent（Claude Code、Codex、Antigra
 
 前置依赖：Ruby 2.6+（标准库，运行 CLI）、Git（获取固定上游 Skill）；复跑本仓验证与实验审计需 Python 3.9+。
 
-### 第 1 步：克隆并获取固定上游 Skill
+### 第 1 步：按固定版本 `v0.1.0` 获取 Stage Playbook 与上游 Skill
 
 ```sh
-git clone https://github.com/ballball1-1/stage-playbook.git ~/stage-playbook
+git clone --branch v0.1.0 https://github.com/ballball1-1/stage-playbook.git ~/stage-playbook
 cd ~/stage-playbook && ./scripts/fetch-skills.sh
-./scripts/fetch-skills.sh --check
+export STAGE_PLAYBOOK_DIR=~/stage-playbook   # 建议写入 ~/.zshrc 或 ~/.bashrc
 ```
 
-四套上游 checkout 全部干净且匹配固定提交时，`--check` 逐行输出仓库名与提交 SHA 并返回退出码 `0`。
+团队统一按发布 tag（如 `v0.1.0`）锁定版本，确保全员使用一致的流程规则与上游 Skill；后续升级时在 `~/stage-playbook` 切到新 tag 再运行 `./scripts/fetch-skills.sh --check` 核验依赖（若上游固定提交有变更，补跑一次 `./scripts/fetch-skills.sh` 同步）。
 
-### 第 2 步：接入你的 Agent 与业务仓库（推荐一键初始化）
-
-**方式 A（推荐）：一键接入任意业务仓库（`scripts/init-repo.sh`）**
-
-在业务仓库根目录（或通过 `--target DIR` 指定）执行一次幂等初始化脚本，即可自动补齐 `scripts/verify-local.sh`（若已存在则保留）、向 `AGENTS.md` 写入带 `<!-- stage-playbook:start/end -->` 标记的规范块（默认使用 `$STAGE_PLAYBOOK_DIR`，绝不写入个人本机绝对路径）、确保 `.gitignore` 忽略留档目录，并可顺带软链安装 `stage-playbook` 驱动 Skill：
+### 第 2 步：一条命令把 Stage Playbook 接入你的业务仓
 
 ```sh
-# 预览将执行的动作（不改磁盘）
-~/stage-playbook/scripts/init-repo.sh --target /path/to/your-repo --dry-run
-
-# 正式接入业务仓，并顺带安装跨平台驱动 Skill 软链
-~/stage-playbook/scripts/init-repo.sh \
+$STAGE_PLAYBOOK_DIR/scripts/init-repo.sh \
   --target /path/to/your-repo \
   --install-skill ~/.agents/skills
 ```
 
-支持可选参数：`--verify-cmd CMD`（默认 `./scripts/verify-local.sh`）、`--record-root DIR`（默认 `.workflow-skills/runs`）、`--playbook-ref REF`（默认 `$STAGE_PLAYBOOK_DIR`）、`--install-skill SKILLS_DIR`（遇冲突不覆盖）与 `--dry-run`。重复执行完全幂等，末尾附只读依赖自检提示。
+- Claude Code 用户将 `--install-skill` 改为 `~/.claude/skills`（`~/.agents/skills` 适配 Codex、Antigravity、Cursor、Pi 等）；需要预演或自定义参数时可附加 `--dry-run`、`--verify-cmd CMD`、`--record-root DIR`。
+- 脚本完全幂等且不覆盖已有文件，也不会向业务仓写入个人本机绝对路径：自动补齐 `scripts/verify-local.sh`（已有则保留）、向 `AGENTS.md` 追加带 `<!-- stage-playbook:start/end -->` 标记的规范块、在 `.gitignore` 忽略 `.workflow-skills/`，并软链安装 [skills/stage-playbook](skills/stage-playbook/SKILL.md)。
+- 接入后只需把本项目的 lint / 测试命令填入业务仓的 `scripts/verify-local.sh` 并跑通即可（若需手动复制模板，见 [templates/AGENTS.snippet.md](templates/AGENTS.snippet.md) 与 [templates/verify-local.template.sh](templates/verify-local.template.sh)）。
 
-**方式 B：手动软链驱动 Skill 或复制模板**
-
-1. 仅安装驱动 Skill 时，可将本仓 [skills/stage-playbook](skills/stage-playbook/SKILL.md) 软链到你的 Agent Skills 目录（软链自动穿透定位到 `~/stage-playbook`，无需硬编码路径；若选择复制，额外设置 `export STAGE_PLAYBOOK_DIR=~/stage-playbook`）：
-
-```sh
-# 通用跨平台目录（Codex / Antigravity / Pi 等）
-mkdir -p ~/.agents/skills && ln -s ~/stage-playbook/skills/stage-playbook ~/.agents/skills/stage-playbook
-
-# Claude Code 用户目录（或改为业务仓内 .agents/skills/stage-playbook）
-mkdir -p ~/.claude/skills && ln -s ~/stage-playbook/skills/stage-playbook ~/.claude/skills/stage-playbook
-```
-
-2. 手动接入业务仓模板：复制 [templates/AGENTS.snippet.md](templates/AGENTS.snippet.md) 到 `AGENTS.md` / `CLAUDE.md` 并替换 3 个占位符；按需复制 [templates/verify-local.template.sh](templates/verify-local.template.sh) 为 `scripts/verify-local.sh`（`chmod +x`）；将 `.workflow-skills/` 加入 `.gitignore`。
-
-### 第 3 步：直接对 Agent 这样说
+### 第 3 步：直接对编码 Agent 发任务开跑
 
 - **常规功能开发（零标签单线最快）**：「用 `stage-playbook` 走 `feature` 流程给导出接口增加 CSV 分隔符选项，常规任务不加风险标签，本地验证通过后创建本地提交，不要 `git push`。」
 - **缺陷修复（先复现定位再回归测试）**：「用 `stage-playbook` 走 `bug_fix` 流程排查并修复筛选竞态问题，先给最小复现与根因再写回归测试，验证全绿后本地提交。」
 - **高风险变更或整理 PR（按需叠加标签）**：「用 `stage-playbook` 走 `feature` 流程重构鉴权中间件，开启 `multi_perspective_consensus`、`security_sensitive` 和 `pr_review_prep`，完成后停在 `local_ready` 等我审阅再决定是否推送开 PR。」
+
+任务跑完后，可在业务仓根目录生成可直接贴入 PR 正文的 30 秒审稿信任摘要（不含本机路径）：
+
+```sh
+$STAGE_PLAYBOOK_DIR/scripts/workflow_stage.rb status --record-dir .workflow-skills/runs/<task-slug> --format markdown
+```
 
 ## 高频风险标签速查
 
