@@ -2,6 +2,7 @@
 """Exercise both playbooks against the pinned Skill checkouts."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import copy
 import hashlib
 import json
 import os
@@ -9,11 +10,12 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent.parent
-CLI = ROOT / "scripts/workflow_stage.rb"
+CLI = ROOT / "scripts/workflow_stage.py"
 STAGE_SKILLS = {
     "design": "mattpocock/grill-with-docs",
     "diagnose": "superpowers/systematic-debugging",
@@ -25,7 +27,7 @@ STAGE_SKILLS = {
 
 def invoke(*args, state=None, raw=None, error=None, cli=CLI, cwd=None):
     result = subprocess.run(
-        ["ruby", str(cli), *args], input=raw if raw is not None else json.dumps(state),
+        [sys.executable, "-B", str(cli), *args], input=raw if raw is not None else json.dumps(state),
         text=True, encoding="utf-8", capture_output=True, cwd=cwd,
     )
     expected_exit = 0 if error is None else 1
@@ -135,64 +137,104 @@ def check_conditional_tracks(skills):
 
 
 def check_invalid_triggers():
-    original = (ROOT / "workflow-stage-config.yaml").read_text(encoding="utf-8")
-    arena_trigger = "      design_alternatives: [design_alternatives]\n"
+    original = json.loads((ROOT / "workflow-stage-config.json").read_text(encoding="utf-8"))
+
+    def set_track_when(stage_name, track_id, new_when):
+        def mutate(cfg):
+            for track in cfg["stages"][stage_name]["tracks"]:
+                if track["id"] == track_id:
+                    track["when"] = new_when
+                    return
+            raise AssertionError((stage_name, track_id))
+        return mutate
+
+    def set_method_when(stage_name, track_id, old_when, new_when):
+        def mutate(cfg):
+            for track in cfg["stages"][stage_name]["tracks"]:
+                if track["id"] == track_id:
+                    for method in track.get("methods", []):
+                        if method["when"] == old_when:
+                            method["when"] = new_when
+                            return
+            raise AssertionError((stage_name, track_id, old_when))
+        return mutate
+
+    def pop_trigger(playbook_name, key):
+        def mutate(cfg):
+            cfg["playbooks"][playbook_name]["triggers"].pop(key)
+        return mutate
+
+    def set_trigger(playbook_name, key, value):
+        def mutate(cfg):
+            cfg["playbooks"][playbook_name]["triggers"][key] = value
+        return mutate
+
+    def rename_adapter_ns(old_ns, new_ns):
+        def mutate(cfg):
+            cfg["adapter_rules"][new_ns] = cfg["adapter_rules"].pop(old_ns)
+        return mutate
+
+    def set_adapter_rules(ns, value):
+        def mutate(cfg):
+            cfg["adapter_rules"][ns] = value
+        return mutate
+
+    def blank_last_adapter_rule(ns):
+        def mutate(cfg):
+            cfg["adapter_rules"][ns][-1] = "   "
+        return mutate
+
     cases = [
-        (arena_trigger, "", "feature: missing triggers: design_alternatives"),
-        ("when: architecture_boundary", "when: unknown_architecture", "feature: missing triggers: unknown_architecture"),
-        ("when: interface_contract", "when: unknown_interface", "feature: missing triggers: unknown_interface"),
-        ("when: unclear_call_chain", "when: unclear_call_chian", "bug_fix: missing triggers: unclear_call_chian"),
-        (arena_trigger, "      design_alternatives: design_alternatives\n", "expected a nonempty array"),
-        (arena_trigger, arena_trigger + "      unused: [unused]\n", "feature: unused triggers: unused"),
-        ("when: performance_benchmark", "when: unknown_benchmark", "feature: missing triggers: unknown_benchmark"),
-        ("when: impact_boundary", "when: unknown_impact", "feature: missing triggers: unknown_impact"),
-        ("when: adversarial_review", "when: unknown_adversarial", "feature: missing triggers: unknown_adversarial"),
-        ("when: spec_standards_review", "when: unknown_spec_review", "feature: missing triggers: unknown_spec_review"),
-        ("      security_hardening: [security_sensitive]\n", "", "missing triggers: security_hardening"),
-        ("      performance_tuning: [performance_optimization]\n", "", "missing triggers: performance_tuning"),
-        ("      frontend_ui: [frontend_ui]\n", "", "missing triggers: frontend_ui"),
-        ("      code_cleanup: [code_cleanup]\n", "", "missing triggers: code_cleanup"),
-        ("when: pr_preparation", "when: unknown_pr_prep", "feature: missing triggers: unknown_pr_prep"),
-        ("when: ci_failure", "when: unknown_ci_failure", "feature: missing triggers: unknown_ci_failure"),
-        ("when: merge_conflict", "when: unknown_merge_conflict", "feature: missing triggers: unknown_merge_conflict"),
-        ("when: production_launch", "when: unknown_launch", "feature: missing triggers: unknown_launch"),
-        ("when: migration_rollout", "when: unknown_migration", "feature: missing triggers: unknown_migration"),
-        ("  mattpocock:\n", "  unknown_ns:\n", "adapter_rules for unconfigured Skill namespace: unknown_ns"),
-        (
-            '  superpowers:\n'
-            '    - "finishing-a-development-branch 复用 verify 阶段针对同一候选指纹（candidate_revision / file_sha256）已通过的验证证据，不重复全量重跑未改动代码；对已获显式授权的交付动作直接执行，不再弹出交互菜单。"\n'
-            '    - "未获人类显式授权时严禁执行 git push、开/合 PR、删远端分支或发布上线，默认止于 delivery_record.status=local_ready。"\n',
-            "  superpowers: []\n",
-            "adapter_rules/superpowers: expected a nonempty array of strings",
-        ),
-        (
-            '    - "未获人类显式授权时严禁执行 git push、开/合 PR、删远端分支或发布上线，默认止于 delivery_record.status=local_ready。"\n',
-            '    - "   "\n',
-            "adapter_rules/superpowers: expected a nonempty array of strings",
-        ),
+        (pop_trigger("feature", "design_alternatives"), "feature: missing triggers: design_alternatives"),
+        (set_track_when("design", "sketch_architecture", "unknown_architecture"), "feature: missing triggers: unknown_architecture"),
+        (set_track_when("design", "design_interface", "unknown_interface"), "feature: missing triggers: unknown_interface"),
+        (set_track_when("diagnose", "trace_call_chain", "unclear_call_chian"), "bug_fix: missing triggers: unclear_call_chian"),
+        (set_trigger("feature", "design_alternatives", "design_alternatives"), "expected a nonempty array"),
+        (set_trigger("feature", "unused", ["unused"]), "feature: unused triggers: unused"),
+        (set_method_when("verify", "execute_checks", "performance_benchmark", "unknown_benchmark"), "feature: missing triggers: unknown_benchmark"),
+        (set_method_when("verify", "independent_review", "impact_boundary", "unknown_impact"), "feature: missing triggers: unknown_impact"),
+        (set_method_when("verify", "independent_review", "adversarial_review", "unknown_adversarial"), "feature: missing triggers: unknown_adversarial"),
+        (set_method_when("verify", "independent_review", "spec_standards_review", "unknown_spec_review"), "feature: missing triggers: unknown_spec_review"),
+        (pop_trigger("feature", "security_hardening"), "missing triggers: security_hardening"),
+        (pop_trigger("feature", "performance_tuning"), "missing triggers: performance_tuning"),
+        (pop_trigger("feature", "frontend_ui"), "missing triggers: frontend_ui"),
+        (pop_trigger("feature", "code_cleanup"), "missing triggers: code_cleanup"),
+        (set_method_when("deliver", "finalize_delivery", "pr_preparation", "unknown_pr_prep"), "feature: missing triggers: unknown_pr_prep"),
+        (set_method_when("deliver", "finalize_delivery", "ci_failure", "unknown_ci_failure"), "feature: missing triggers: unknown_ci_failure"),
+        (set_method_when("deliver", "finalize_delivery", "merge_conflict", "unknown_merge_conflict"), "feature: missing triggers: unknown_merge_conflict"),
+        (set_method_when("deliver", "finalize_delivery", "production_launch", "unknown_launch"), "feature: missing triggers: unknown_launch"),
+        (set_method_when("deliver", "finalize_delivery", "migration_rollout", "unknown_migration"), "feature: missing triggers: unknown_migration"),
+        (rename_adapter_ns("mattpocock", "unknown_ns"), "adapter_rules for unconfigured Skill namespace: unknown_ns"),
+        (set_adapter_rules("superpowers", []), "adapter_rules/superpowers: expected a nonempty array of strings"),
+        (blank_last_adapter_rule("superpowers"), "adapter_rules/superpowers: expected a nonempty array of strings"),
     ]
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        cli = root / "scripts/workflow_stage.rb"
+        cli = root / "scripts/workflow_stage.py"
         cli.parent.mkdir()
         copyfile(CLI, cli)
-        for old, new, error in cases:
-            assert original.count(old) >= 1, old
-            (root / "workflow-stage-config.yaml").write_text(original.replace(old, new, 1), encoding="utf-8")
+        for mutate, error in cases:
+            cfg = copy.deepcopy(original)
+            mutate(cfg)
+            (root / "workflow-stage-config.json").write_text(
+                json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
             invoke("validate", cli=cli, error=error)
 
 
 def check_config_compatibility_and_sequence_validation():
-    original = (ROOT / "workflow-stage-config.yaml").read_text(encoding="utf-8")
-    recorded = (ROOT / "workflow-experiment/recorded-stage-config.yaml").read_text(encoding="utf-8")
+    original = json.loads((ROOT / "workflow-stage-config.json").read_text(encoding="utf-8"))
+    recorded = json.loads((ROOT / "workflow-experiment/recorded-stage-config.json").read_text(encoding="utf-8"))
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        cli = root / "scripts/workflow_stage.rb"
+        cli = root / "scripts/workflow_stage.py"
         cli.parent.mkdir()
         copyfile(CLI, cli)
 
         # Legacy config ending at verify with pass -> done must remain 100% compatible.
-        (root / "workflow-stage-config.yaml").write_text(recorded, encoding="utf-8")
+        (root / "workflow-stage-config.json").write_text(
+            json.dumps(recorded, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
         assert invoke("validate", cli=cli)["playbooks"] == ["feature", "bug_fix"]
         legacy_state = json.loads((ROOT / "examples/feature-plan.json").read_text(encoding="utf-8"))
         legacy_artifacts = legacy_state["artifacts"]
@@ -221,47 +263,46 @@ def check_config_compatibility_and_sequence_validation():
         ], legacy_rollback
 
         # Legacy config with pass -> deliver (when deliver not in steps) must be rejected.
-        (root / "workflow-stage-config.yaml").write_text(
-            recorded.replace("pass: done", "pass: deliver", 1), encoding="utf-8"
+        bad_legacy = copy.deepcopy(recorded)
+        bad_legacy["playbooks"]["feature"]["on_verify"]["pass"] = "deliver"
+        (root / "workflow-stage-config.json").write_text(
+            json.dumps(bad_legacy, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
         invoke("validate", cli=cli, error="feature: pass must route to done and blocked to halt")
 
         # Invalid step sequences, on_verify routes, rollback targets and deliver inputs must be rejected.
+        def bad_steps_extra(cfg):
+            cfg["playbooks"]["feature"]["steps"] = ["design", "plan", "implement", "verify", "extra"]
+
+        def bad_steps_after_deliver(cfg):
+            cfg["playbooks"]["feature"]["steps"] = ["design", "plan", "implement", "verify", "deliver", "extra"]
+
+        def bad_pass_done(cfg):
+            cfg["playbooks"]["feature"]["on_verify"]["pass"] = "done"
+
+        def bad_rollback_verify(cfg):
+            cfg["playbooks"]["feature"]["on_verify"]["implementation_gap"] = "verify"
+
+        def bad_rollback_deliver(cfg):
+            cfg["playbooks"]["feature"]["on_verify"]["implementation_gap"] = "deliver"
+
+        def bad_deliver_inputs(cfg):
+            cfg["stages"]["deliver"]["inputs"] = ["brief", "plan_record", "candidate"]
+
         bad_configs = [
-            (
-                "    steps: [design, plan, implement, verify, deliver]\n",
-                "    steps: [design, plan, implement, verify, extra]\n",
-                "feature: invalid step sequence",
-            ),
-            (
-                "    steps: [design, plan, implement, verify, deliver]\n",
-                "    steps: [design, plan, implement, verify, deliver, extra]\n",
-                "feature: invalid step sequence",
-            ),
-            (
-                "      pass: deliver\n",
-                "      pass: done\n",
-                "feature: pass must route to deliver and blocked to halt",
-            ),
-            (
-                "      implementation_gap: implement\n",
-                "      implementation_gap: verify\n",
-                "feature/implementation_gap: invalid rollback target verify",
-            ),
-            (
-                "      implementation_gap: implement\n",
-                "      implementation_gap: deliver\n",
-                "feature/implementation_gap: invalid rollback target deliver",
-            ),
-            (
-                "    inputs: [brief, plan_record, candidate, verification_record]\n",
-                "    inputs: [brief, plan_record, candidate]\n",
-                "deliver stage must consume candidate and verification_record",
-            ),
+            (bad_steps_extra, "feature: invalid step sequence"),
+            (bad_steps_after_deliver, "feature: invalid step sequence"),
+            (bad_pass_done, "feature: pass must route to deliver and blocked to halt"),
+            (bad_rollback_verify, "feature/implementation_gap: invalid rollback target verify"),
+            (bad_rollback_deliver, "feature/implementation_gap: invalid rollback target deliver"),
+            (bad_deliver_inputs, "deliver stage must consume candidate and verification_record"),
         ]
-        for old, new, error in bad_configs:
-            assert original.count(old) >= 1, old
-            (root / "workflow-stage-config.yaml").write_text(original.replace(old, new, 1), encoding="utf-8")
+        for mutate, error in bad_configs:
+            cfg = copy.deepcopy(original)
+            mutate(cfg)
+            (root / "workflow-stage-config.json").write_text(
+                json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
             invoke("validate", cli=cli, error=error)
     return "config compatibility: legacy verify->done parity and invalid sequence/route rejections passed"
 
@@ -704,7 +745,7 @@ def check_record_dir():
         invoke("enter", "bug_fix", "plan", "--record-dir", str(record_dir),
                state={"artifacts": {}}, error="missing artifact: brief")
         invoke("enter", "bug_fix", "plan", "--record-dir", str(record_dir),
-               raw="{", error="unexpected")
+               raw="{", error="invalid JSON")
 
         # Repeated step invocations (e.g. after rollback) increment seq without overwriting earlier files.
         invoke("enter", "bug_fix", "diagnose", "--record-dir", str(record_dir),
@@ -859,7 +900,7 @@ def check_record_dir():
         corrupt_dir = Path(directory) / "corrupt"
         corrupt_dir.mkdir()
         (corrupt_dir / "001-design-enter.json").write_text("{", encoding="utf-8")
-        invoke("status", "--record-dir", str(corrupt_dir), error="unexpected")
+        invoke("status", "--record-dir", str(corrupt_dir), error="invalid JSON")
     return "record-dir: snapshot/receipt capture, status summary, rollback sequence and error recording passed"
 
 
@@ -1131,7 +1172,7 @@ def check_next_input_and_delivery_metadata():
         rec = root_tmp / "flow"
         proj = root_tmp / "proj"
         proj.mkdir()
-        (proj / "app.rb").write_text("puts :ok\n", encoding="utf-8")
+        (proj / "app.py").write_text("print('ok')\n", encoding="utf-8")
 
         # 1. Normal progression + direct piping + minimal-input implement preserving brief.
         invoke("enter", "feature", "design", "--record-dir", str(rec),
@@ -1165,20 +1206,20 @@ def check_next_input_and_delivery_metadata():
         invoke("enter", "feature", "implement", "--record-dir", str(rec),
                state={"artifacts": {"plan_record": plan_record}})
         # Pair with repeatable --candidate-file and --base-dir, then pipe directly to finish implement --verify-candidate.
-        (proj / "helper.rb").write_text("module Helper; end\n", encoding="utf-8")
+        (proj / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
         ni_impl_finish = invoke(
             "next-input", "--record-dir", str(rec),
-            "--base-dir", str(proj), "--candidate-file", "app.rb", "--candidate-file", "helper.rb",
+            "--base-dir", str(proj), "--candidate-file", "app.py", "--candidate-file", "helper.py",
         )
         assert ni_impl_finish["command"] == "finish" and ni_impl_finish["step"] == "implement", ni_impl_finish
         assert ni_impl_finish["missing_artifacts"] == [], ni_impl_finish
         assert "brief" in ni_impl_finish["artifacts"] and "candidate" in ni_impl_finish["artifacts"], ni_impl_finish
         cand1 = ni_impl_finish["artifacts"]["candidate"]
         assert "ok" not in cand1 and cand1["revision"].startswith("sha256:"), cand1
-        assert list(cand1["file_sha256"].keys()) == ["app.rb", "helper.rb"], cand1
+        assert list(cand1["file_sha256"].keys()) == ["app.py", "helper.py"], cand1
 
         # Also verify --candidate-manifest PATH and --candidate-manifest - parity, plus invalid manifest rejections.
-        manifest_json = invoke("candidate-manifest", "--base-dir", str(proj), "app.rb", "helper.rb")
+        manifest_json = invoke("candidate-manifest", "--base-dir", str(proj), "app.py", "helper.py")
         manifest_file = root_tmp / "manifest.json"
         manifest_file.write_text(json.dumps(manifest_json), encoding="utf-8")
         ni_from_file = invoke("next-input", "--record-dir", str(rec), "--candidate-manifest", str(manifest_file))
@@ -1198,13 +1239,13 @@ def check_next_input_and_delivery_metadata():
                "--verify-candidate", "--base-dir", str(proj), state=ni_impl_finish)
 
         # In-progress non-candidate step rejects both --candidate-file and --candidate-manifest.
-        invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), "--candidate-file", "app.rb",
+        invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), "--candidate-file", "app.py",
                error="candidate input is only valid when next action finishes a candidate-producing step")
         invoke("next-input", "--record-dir", str(rec), "--candidate-manifest", str(manifest_file),
                error="candidate input is only valid when next action finishes a candidate-producing step")
 
         # Failed events interleaved (including CLI typo playbook and malformed JSON) must be ignored by next-input and status.
-        invoke("enter", "feature", "verify", "--record-dir", str(rec), raw="{", error="unexpected")
+        invoke("enter", "feature", "verify", "--record-dir", str(rec), raw="{", error="invalid JSON")
         invoke("enter", "featur", "verify", "--record-dir", str(rec), state={"artifacts": {}}, error="featur")
         ni_verify_enter = invoke("next-input", "--record-dir", str(rec))
         assert ni_verify_enter["command"] == "enter" and ni_verify_enter["step"] == "verify", ni_verify_enter
@@ -1235,8 +1276,8 @@ def check_next_input_and_delivery_metadata():
         assert "candidate" not in ni_sloppy["artifacts"], ni_sloppy
 
         # Round 2 -> plan_gap.
-        (proj / "app.rb").write_text("puts :v2\n", encoding="utf-8")
-        ni_r2_finish = invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), "--candidate-file", "app.rb")
+        (proj / "app.py").write_text("print('v2')\n", encoding="utf-8")
+        ni_r2_finish = invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), "--candidate-file", "app.py")
         cand2 = ni_r2_finish["artifacts"]["candidate"]
         invoke("finish", "feature", "implement", "--record-dir", str(rec), state=ni_r2_finish)
         ni_r2_verify = invoke("next-input", "--record-dir", str(rec))
@@ -1259,7 +1300,7 @@ def check_next_input_and_delivery_metadata():
                state={**ni_after_r2, "artifacts": {**ni_after_r2["artifacts"], "plan_record": plan_record}})
         invoke("enter", "feature", "implement", "--record-dir", str(rec),
                state=invoke("next-input", "--record-dir", str(rec)))
-        ni_r3_impl = invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), "--candidate-file", "app.rb")
+        ni_r3_impl = invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), "--candidate-file", "app.py")
         invoke("finish", "feature", "implement", "--record-dir", str(rec), state=ni_r3_impl)
         ni_r3_v = invoke("next-input", "--record-dir", str(rec))
         invoke("enter", "feature", "verify", "--record-dir", str(rec), state=ni_r3_v)
@@ -1326,7 +1367,7 @@ def check_next_input_and_delivery_metadata():
         assert st_done["status"] == "done" and st_done["commit_sha"] == good_delivery["commit_sha"], st_done
         assert st_done["pr_url"] == good_delivery["pr_url"] and st_done["delivery_status"] == "local_ready", st_done
         assert ni_done["status"] == "done" and ni_done["command"] is None and ni_done["step"] == "done", ni_done
-        invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), "--candidate-file", "app.rb",
+        invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), "--candidate-file", "app.py",
                error="candidate input is only valid when next action finishes a candidate-producing step")
         invoke("next-input", "--record-dir", str(rec), "--candidate-manifest", str(manifest_file),
                error="candidate input is only valid when next action finishes a candidate-producing step")
@@ -1359,7 +1400,7 @@ def check_next_input_and_delivery_metadata():
                                                "verification_record": {**v_pass, "verdict": "blocked"}}})
         ni_halted = invoke("next-input", "--record-dir", str(halt_dir))
         assert ni_halted["status"] == "halted" and ni_halted["command"] is None and ni_halted["step"] == "halt", ni_halted
-        invoke("next-input", "--record-dir", str(halt_dir), "--base-dir", str(proj), "--candidate-file", "app.rb",
+        invoke("next-input", "--record-dir", str(halt_dir), "--base-dir", str(proj), "--candidate-file", "app.py",
                error="candidate input is only valid when next action finishes a candidate-producing step")
 
         # bug_fix playbook next-input + skill_bindings non-carryover + null brief treated as missing.
@@ -1381,7 +1422,7 @@ def check_next_input_and_delivery_metadata():
         invoke("finish", "bug_fix", "plan", "--record-dir", str(bf_dir),
                state={"artifacts": {"brief": bf_state["artifacts"]["brief"], "plan_record": bf_plan}})
         invoke("enter", "bug_fix", "fix", "--record-dir", str(bf_dir), state={"artifacts": {"plan_record": bf_plan}})
-        ni_bf_fix = invoke("next-input", "--record-dir", str(bf_dir), "--base-dir", str(proj), "--candidate-file", "app.rb")
+        ni_bf_fix = invoke("next-input", "--record-dir", str(bf_dir), "--base-dir", str(proj), "--candidate-file", "app.py")
         assert ni_bf_fix["command"] == "finish" and ni_bf_fix["step"] == "fix" and ni_bf_fix["missing_artifacts"] == [], ni_bf_fix
         assert "brief" in ni_bf_fix["artifacts"] and "candidate" in ni_bf_fix["artifacts"], ni_bf_fix
 
@@ -1475,7 +1516,7 @@ def check_next_input_and_delivery_metadata():
         # Flag guardrails on next-input.
         invoke("next-input", error="usage:")
         invoke("next-input", "--record-dir", str(rec), "--base-dir", str(proj), error="--base-dir requires --candidate-file")
-        invoke("next-input", "--record-dir", str(rec), "--candidate-file", "app.rb",
+        invoke("next-input", "--record-dir", str(rec), "--candidate-file", "app.py",
                "--candidate-manifest", str(manifest_file), error="cannot be combined")
         invoke("next-input", "extra", "--record-dir", str(rec), error="usage:")
     return "next-input & delivery metadata: replay, rollbacks, partial-start, candidate pairing, status metadata and error boundaries passed"
@@ -1499,14 +1540,29 @@ def check_onboarding_skill_and_templates():
     fm_yaml = parts[0][4:]
     body = parts[1]
 
-    fm_proc = subprocess.run(
-        ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load($stdin.read))"],
-        input=fm_yaml, text=True, encoding="utf-8", capture_output=True, check=True,
-    )
-    frontmatter = json.loads(fm_proc.stdout)
-    assert isinstance(frontmatter, dict), frontmatter
+    frontmatter = {}
+    for raw_line in fm_yaml.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        assert ":" in line, f"invalid frontmatter line in SKILL.md: {raw_line!r}"
+        key, val = line.split(":", 1)
+        frontmatter[key.strip()] = val.strip().strip('"').strip("'")
     assert frontmatter.get("name") == "stage-playbook", frontmatter
     assert isinstance(frontmatter.get("description"), str) and frontmatter["description"].strip(), frontmatter
+
+    # Static zero-Ruby guard on active onboarding, verification, and CI files.
+    ruby_ref_re = re.compile(r"\bruby\b|workflow_stage\.rb|workflow-stage-config\.yaml", re.IGNORECASE)
+    for rel_path in (
+        "skills/stage-playbook/SKILL.md",
+        "templates/AGENTS.snippet.md",
+        "scripts/init-repo.sh",
+        "scripts/verify-local.sh",
+        ".github/workflows/ci.yml",
+    ):
+        text = (ROOT / rel_path).read_text(encoding="utf-8")
+        match = ruby_ref_re.search(text)
+        assert match is None, f"forbidden Ruby/YAML reference {match.group(0)!r} found in {rel_path}"
 
     for token in (
         "$STAGE_PLAYBOOK_DIR",
@@ -1534,7 +1590,7 @@ def check_onboarding_skill_and_templates():
         "enter",
         "finish",
     }
-    cmd_pattern = re.compile(r'(?:workflow_stage\.rb|"\$CLI")\s+([a-z][a-z0-9-]*)')
+    cmd_pattern = re.compile(r'(?:workflow_stage\.py|"\$CLI")\s+([a-z][a-z0-9-]*)')
     for doc_path in (skill_path, snippet_path, readme_path):
         doc_text = doc_path.read_text(encoding="utf-8")
         found = cmd_pattern.findall(doc_text)
@@ -1558,11 +1614,11 @@ def check_onboarding_skill_and_templates():
         symlink_skill.parent.mkdir(parents=True)
         symlink_skill.symlink_to(skill_path.parent, target_is_directory=True)
         resolved = subprocess.run(
-            ["ruby", "-e", "puts File.expand_path('../..', File.dirname(File.realpath(ARGV[0])))",
+            [sys.executable, "-c", "import os, sys; print(os.path.realpath(sys.argv[1]))",
              str(symlink_skill / "SKILL.md")],
             text=True, encoding="utf-8", capture_output=True, check=True,
         ).stdout.strip()
-        assert Path(resolved) == ROOT.resolve(), (resolved, ROOT.resolve())
+        assert Path(resolved).parent.parent.parent == ROOT.resolve(), (resolved, ROOT.resolve())
 
         # Verify verify-local.template.sh runs in both plain and Git-initialized external repos.
         biz_plain = tmp / "biz-plain"
@@ -1745,7 +1801,7 @@ def check_cross_repo_external_flow():
 
 def invoke_raw(*args, state=None, raw=None, cli=CLI, cwd=None):
     return subprocess.run(
-        ["ruby", str(cli), *args],
+        [sys.executable, "-B", str(cli), *args],
         input=raw if raw is not None else (json.dumps(state) if state is not None else None),
         text=True, encoding="utf-8", capture_output=True, cwd=cwd,
     )
@@ -1856,7 +1912,7 @@ def check_status_markdown_format():
         invoke("finish", "feature", "verify", "--record-dir", str(rich_dir),
                state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand,
                                     "verification_record": {**ver_single, "verdict": "implementation_gap"}}})
-        invoke("enter", "feature", "implement", "--record-dir", str(rich_dir), raw="{", error="unexpected")
+        invoke("enter", "feature", "implement", "--record-dir", str(rich_dir), raw="{", error="invalid JSON")
         cand2 = {"revision": "sha256:" + "2" * 64}
         invoke("enter", "feature", "implement", "--record-dir", str(rich_dir), state={"artifacts": {"plan_record": plan}})
         invoke("finish", "feature", "implement", "--record-dir", str(rich_dir),
@@ -1978,7 +2034,7 @@ def check_status_markdown_format():
                state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand,
                                     "verification_record": ver_esc, "delivery_record": deliv_esc}})
         invoke("enter", "feature", "plan", "--record-dir", str(escape_dir),
-               raw='{"artifacts":{"brief":1}}\n|bad', error="unexpected")
+               raw='{"artifacts":{"brief":1}}\n|bad', error="invalid JSON")
         md_esc = invoke_raw("status", "--record-dir", str(escape_dir), "--format", "markdown")
         assert md_esc.returncode == 0, md_esc.stderr
         assert_markdown_table_clean(md_esc.stdout)
@@ -2061,7 +2117,7 @@ def check_init_repo_script():
 
         agents_text = agents_md.read_text(encoding="utf-8")
         assert "<!-- stage-playbook:start -->" in agents_text and "<!-- stage-playbook:end -->" in agents_text, agents_text
-        assert "$STAGE_PLAYBOOK_DIR/scripts/workflow_stage.rb" in agents_text, agents_text
+        assert "$STAGE_PLAYBOOK_DIR/scripts/workflow_stage.py" in agents_text, agents_text
         assert "./scripts/verify-local.sh" in agents_text, agents_text
         assert ".workflow-skills/runs" in agents_text, agents_text
         for placeholder in ("<STAGE_PLAYBOOK_DIR>", "<VERIFY_CMD>", "<RECORD_ROOT>"):
@@ -2119,7 +2175,7 @@ def check_init_repo_script():
         assert not (custom_repo / "scripts/verify-local.sh").exists()
         cust_agents = (custom_repo / "AGENTS.md").read_text(encoding="utf-8")
         assert "ruff check . && pytest -q" in cust_agents, cust_agents
-        assert "$TEAM_PLAYBOOK_HOME/scripts/workflow_stage.rb" in cust_agents, cust_agents
+        assert "$TEAM_PLAYBOOK_HOME/scripts/workflow_stage.py" in cust_agents, cust_agents
         assert ".stage-runs/tasks" in cust_agents, cust_agents
         assert (custom_repo / ".gitignore").read_text(encoding="utf-8") == ".stage-runs/tasks/\n"
 
@@ -2275,7 +2331,7 @@ def main(argv=None):
     for reference, resource in resources.items():
         assert (Path(skills[reference]).parent / resource).read_text(encoding="utf-8").strip(), (reference, resource)
 
-    invoke("enter", "feature", "plan", raw="{", error="unexpected")
+    invoke("enter", "feature", "plan", raw="{", error="invalid JSON")
     invoke("enter", "feature", "plan", raw="[]", error="request must be an object")
     invoke("enter", "feature", "absent", state={"artifacts": {}}, error="unknown step")
 

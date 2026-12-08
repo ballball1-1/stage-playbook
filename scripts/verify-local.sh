@@ -41,7 +41,7 @@ check_sh_syntax() {
 }
 
 check_validate_skills() {
-    "$project/scripts/workflow_stage.rb" validate-skills >/dev/null
+    "$project/scripts/workflow_stage.py" validate-skills >/dev/null
 }
 check_git_diff() {
     git -C "$project" diff --check &&
@@ -131,7 +131,7 @@ PY
 total_start=$(now_ms)
 
 run_step "sh-syntax" check_sh_syntax
-run_step "validate-config" "$project/scripts/workflow_stage.rb" validate
+run_step "validate-config" "$project/scripts/workflow_stage.py" validate
 run_step "fetch-skills-check" "$project/scripts/fetch-skills.sh" --check
 run_step "validate-skills" check_validate_skills
 run_step "check-workflow" python3 -B "$project/scripts/check-workflow.py"

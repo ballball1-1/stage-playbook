@@ -1,6 +1,6 @@
 {
   "files": {
-    "scripts/workflow_stage.rb": "a203bbb6abc7f065417c8c77d9d19e53f7df4cb5146ad827f81bede2c2638b80",
+    "scripts/workflow_stage.py": "5d21775aa645809f934433bac56502173381f309a899d49e2910223b96faa1b5",
     "workflow-experiment/inputs/bug_fix.json": "0d9a2f0cb380acd3d3e05f86626e794f775cb0e8229967fd57368b02d3c134ec",
     "workflow-experiment/inputs/bug_fix.py": "253e284930c27a7b87e430cd5801801911c1881f7008ab7119d4ae00b1794788",
     "workflow-experiment/inputs/feature.json": "85d128a44dd04eb8154de521999d62cda34d0060147ca74f684aa037a056c474",
@@ -9,8 +9,8 @@
     "workflow-experiment/inputs/planning.md": "85dd86d936b459b975eaa0445d87fef2e7d5a3b5ed58afa938532dc9702ccaa4",
     "workflow-experiment/inputs/receiving.md": "d74e0a57458e61be9b6fd03d0be6aab23fc36dcf1d773cb4dbd1298f44e671a0",
     "workflow-experiment/probe.py": "97a4cbe8d64817b9665c2d5ddad81568f7c5499b501af4dd9267191892d4b349",
-    "workflow-experiment/session.py": "13986e1c579284aa118403ce01ab4083a2058bff665b1081153b0bb0ab31e5ee",
-    "workflow-experiment/recorded-stage-config.yaml": "0d53edb56bb192982958d01ca4e9bc3b5fb70f1d2d3968d93d219c8af28c98b7"
+    "workflow-experiment/session.py": "820cad0f0f3b3812b01a0f57e029d3936a8bb76d6c954e4dc8542e3ca47212e4",
+    "workflow-experiment/recorded-stage-config.json": "a6fe935f13d7287ff546930ed093dc533d0805416d8318f66b293906a0cf4c1c"
   },
   "python": "3.9.6",
   "platform": "macOS-27.0.1-arm64-arm-64bit",

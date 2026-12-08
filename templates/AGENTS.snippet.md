@@ -20,7 +20,7 @@
 
 开发功能（`feature`：`design → plan → implement → verify → deliver`）与修复缺陷（`bug_fix`：`diagnose → plan → fix → verify → deliver`）优先遵循已安装的 `stage-playbook` Skill；若当前 Agent 未加载该 Skill，直接调用：
 
-- 阶段 CLI：`<STAGE_PLAYBOOK_DIR>/scripts/workflow_stage.rb`
+- 阶段 CLI：`<STAGE_PLAYBOOK_DIR>/scripts/workflow_stage.py`
 - 依赖自检：`<STAGE_PLAYBOOK_DIR>/scripts/fetch-skills.sh --check`
 - 跨仓库参数：全程传 `--record-dir <RECORD_ROOT>/<task-slug>`；在候选相关步骤（`next-input --candidate-file`、`finish implement`/`fix`、`enter`/`finish verify`、`enter`/`finish deliver`）附带 `--base-dir .` 与 `--verify-candidate` 锁定本仓文件指纹。
 - 风险标签按需启用：常规任务传 `"risks": []` 走单线最短路径；按需使用 `multi_perspective_consensus`、`security_sensitive`、`performance_optimization`、`pr_review_prep`、`code_cleanup`。

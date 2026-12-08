@@ -125,3 +125,18 @@
   - `check_init_repo_script`：覆盖 `sh -n` 与可执行权限、含空格空目录 `--dry-run` 零落盘与正式初始化及幂等重跑、已有 `verify-local.sh` / 无尾随换行 `AGENTS.md` 与 `.gitignore` 保护追加、含 `&` 的自定义 `--verify-cmd` 字面替换、`--install-skill` 软链创建/幂等/目录与异目标软链冲突零破坏拒绝、缺失固定 Skill 时的只读告警非阻断、非法参数退出码 `2` 与生成 `AGENTS.md` 零本机绝对路径校验。
 - 全量实跑验证：通过 `./scripts/verify-local.sh`（9/9 全绿，83 个已跟踪文件隐私扫描零匹配）以及从仓库外独立空工作目录调用 `./scripts/verify-local.sh`、`init-repo.sh` 与 `workflow_stage.rb status --format markdown` 全部通过。
 - 验证边界说明：本轮验证在 macOS `/bin/sh`、Ruby 2.6.10 与 Python 3.9.6 环境下完成全量功能、幂等、隐私与负向边界实测；Linux `dash` 实机运行与 GitHub Actions 远端 CI 需待授权推送分支并开 PR 后由远端工作流实测确认。
+
+## 纯 Python 3 标准库 CLI 与唯一 JSON 配置源迁移（Ruby 依赖清零）
+
+- 采用方案 1A 将核心门禁 CLI 与阶段配置全面迁至 Python 3.9+ 标准库与 JSON 唯一配置源，彻底清零仓库运行时与工具链中的 Ruby 依赖（无需安装 Ruby 或任何第三方 pip 包）：
+  - **配置迁移**：将原 `workflow-stage-config.yaml` 无损等价转换为格式化 [workflow-stage-config.json](workflow-stage-config.json)（完整保留 27 条绑定、顶层 `adapter_rules`、7 个 stage 定义、两条五阶段 playbook、18 项触发器与回退规则），并删除 `workflow-stage-config.yaml` 避免双源漂移；将 `workflow-experiment/recorded-stage-config.yaml` 同构转换为 [workflow-experiment/recorded-stage-config.json](workflow-experiment/recorded-stage-config.json) 并删除原 `.yaml` 文件。
+  - **核心 CLI 迁移**：新增纯 Python 3 标准库可执行 CLI [scripts/workflow_stage.py](scripts/workflow_stage.py)（删除原 `scripts/workflow_stage.rb`），100% 等价迁移全部 7 个子命令（`validate`、`validate-skills`、`enter`、`finish`、`candidate-manifest`、`status --format json|markdown`、`next-input`）、`COMMAND_ALLOWED_OPTIONS` 白名单、四/五阶段双兼容状态机、`adapter_rules` 校验与按命中命名空间透出、规范相对路径与软链逃逸防线、`sha256:` 清单自洽与 `--verify-candidate` 磁盘比对、`commit_sha`/`pr_url` 安全校验、Markdown 转义与零路径泄露及损坏/乱序/混写记录目录拦截；与原 Ruby CLI 对比 `validate`、`validate-skills`、`enter feature plan`、`enter bug_fix plan` 与 `candidate-manifest` 输出均逐字节一致。
+  - **历史实验审计、上手资产、文档与 CI 同步**：更新 [workflow-experiment/audit.py](workflow-experiment/audit.py)、[workflow-experiment/session.py](workflow-experiment/session.py)、[workflow-experiment/report.html](workflow-experiment/report.html) 与 [workflow-experiment/results/inputs.json](workflow-experiment/results/inputs.json)（严格保持全部冻结计划、四份接手测试、两份独立对照测试、计时与 `summary.json` 逐字节不变）；[skills/stage-playbook/SKILL.md](skills/stage-playbook/SKILL.md) 的软链穿透定位改为纯 `python3` 实现；同步更新 [scripts/verify-local.sh](scripts/verify-local.sh)、[scripts/check-workflow.py](scripts/check-workflow.py)、[templates/AGENTS.snippet.md](templates/AGENTS.snippet.md)、[README.md](README.md)、[AGENTS.md](AGENTS.md)、[workflow-execution.md](workflow-execution.md)、[skill-candidates.md](skill-candidates.md) 与 [.github/workflows/ci.yml](.github/workflows/ci.yml)（移除 `ruby --version`）。在 [check-workflow.py](scripts/check-workflow.py) 中新增静态防回退检查，拦截上述活跃配置、脚本、Skill、模板与 CI 中重新引入 `ruby`、`workflow_stage.rb` 或 `workflow-stage-config.yaml`。
+- **实测结果（Python 3.9.6、Git 2.54.0）**：
+  - 标准环境 `./scripts/verify-local.sh` 9/9 全绿，总耗时 **`10.96s`**（`validate-config` `0.06s`、`validate-skills` `0.06s`、`check-workflow` `5.51s`、`audit-offline` `2.05s`、`audit-skills` `2.56s`），较迁移前 Ruby 版本（`15.68s`）提速约 **30%**。
+  - **无 Ruby 纯净 `PATH` 实测**：构造仅包含 `python3`、`git` 与标准 POSIX 工具的纯净 `PATH`（显式验证 `command -v ruby` 返回退出码 `1`）：
+    - 仓内执行 `./scripts/verify-local.sh` 9/9 全绿（总耗时 **`10.88s`**）；
+    - 从仓库外独立空工作目录执行 `./scripts/verify-local.sh` 9/9 全绿（总耗时 **`10.85s`**），外部 `validate` 与 `SKILL.md` 软链定位函数均通过；
+    - 在无 `.workflow-skills/` 的含空格临时目录中模拟 CI 离线步骤，`validate`（退出码 `0`）、`validate-skills`（预期缺失报错退出码 `1`）与 `audit.py` 离线审计全部通过；
+    - 用临时副本适配 22 项行为/安全盲测套件（`O01`–`O16`）在无 Ruby `PATH` 下实跑 **22/22（100%）全通过**（零退化）。
+- 验证边界说明：本轮验证在 macOS `/bin/sh`、Python 3.9.6 与剔除 `ruby` 的纯净 `PATH` 环境下完成全量功能、历史实验复跑、离线无依赖模拟、22 项盲测与隐私扫描验证；Ubuntu Linux `ubuntu-latest` 实机与 GitHub Actions 远端 CI 需待授权推送分支并开 PR 后由远端工作流实测确认。

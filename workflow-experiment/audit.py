@@ -214,10 +214,10 @@ def main():
     # The runner locates its config next to scripts/, so stage the recorded config there.
     with TemporaryDirectory() as directory:
         replay_root = Path(directory)
-        cli = replay_root / "scripts/workflow_stage.rb"
+        cli = replay_root / "scripts/workflow_stage.py"
         cli.parent.mkdir()
-        copyfile(PROJECT / "scripts/workflow_stage.rb", cli)
-        copyfile(ROOT / "recorded-stage-config.yaml", replay_root / "workflow-stage-config.yaml")
+        copyfile(PROJECT / "scripts/workflow_stage.py", cli)
+        copyfile(ROOT / "recorded-stage-config.json", replay_root / "workflow-stage-config.json")
         if args.check_skills:
             (replay_root / ".workflow-skills").symlink_to(PROJECT / ".workflow-skills", target_is_directory=True)
         audit(args.check_skills, partial(run_stage, cli=cli))
