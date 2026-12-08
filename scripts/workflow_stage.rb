@@ -11,10 +11,11 @@ require "yaml"
 CONFIG_PATH = File.expand_path("../workflow-stage-config.yaml", __dir__)
 CONFIG_DIR = File.dirname(CONFIG_PATH)
 TERMINALS = %w[done halt].freeze
+STATUS_FORMATS = %w[json markdown].freeze
 COMMAND_ALLOWED_OPTIONS = {
   "validate" => [],
   "validate-skills" => [],
-  "status" => %i[record_dir],
+  "status" => %i[record_dir format],
   "next-input" => %i[record_dir base_dir candidate_files candidate_manifest],
   "candidate-manifest" => %i[base_dir],
   "enter" => %i[record_dir verify_candidate base_dir],
@@ -24,9 +25,11 @@ VALUE_OPTIONS = {
   "--record-dir" => [:record_dir, "a directory path", false],
   "--base-dir" => [:base_dir, "a directory path", false],
   "--candidate-file" => [:candidate_files, "a file path", true],
-  "--candidate-manifest" => [:candidate_manifest, "a path or '-'", false]
+  "--candidate-manifest" => [:candidate_manifest, "a path or '-'", false],
+  "--format" => [:format, "json or markdown", false]
 }.freeze
-USAGE = "usage: workflow_stage.rb validate | validate-skills | status --record-dir DIR | " \
+USAGE = "usage: workflow_stage.rb validate | validate-skills | " \
+        "status --record-dir DIR [--format json|markdown] | " \
         "next-input --record-dir DIR [--candidate-manifest PATH|- | [--base-dir DIR] --candidate-file FILE...] | " \
         "candidate-manifest [--base-dir DIR] FILE... | " \
         "enter PLAYBOOK STEP [--record-dir DIR] [--verify-candidate] [--base-dir DIR] | " \
@@ -694,8 +697,7 @@ def replay_record_dir(record_dir, config)
   }
 end
 
-def summarize_record_dir(record_dir, config)
-  state = replay_record_dir(record_dir, config)
+def build_status_summary(state)
   candidate = state[:artifacts]["candidate"]
   delivery = state[:artifacts]["delivery_record"]
   pending_auths = delivery.is_a?(Hash) && delivery["pending_authorizations"].is_a?(Array) ?
@@ -722,6 +724,158 @@ def summarize_record_dir(record_dir, config)
     pending_authorizations: pending_auths,
     last_error: state[:last_error]
   }
+end
+
+def md_sanitize_inline(value)
+  value.to_s.gsub(/\r\n|\r|\n/, " ").gsub("\t", " ").strip
+end
+
+def md_escape_cell(value)
+  md_sanitize_inline(value).gsub("|", "\\|")
+end
+
+def md_code(value, in_table: true)
+  text = in_table ? md_escape_cell(value) : md_sanitize_inline(value)
+  return "-" if text.empty?
+
+  runs = text.scan(/`+/).map(&:length)
+  fence = "`" * ((runs.max || 0) + 1)
+  needs_pad = text.start_with?("`") || text.end_with?("`") || text.start_with?(" ") || text.end_with?(" ")
+  needs_pad ? "#{fence} #{text} #{fence}" : "#{fence}#{text}#{fence}"
+end
+
+def format_elapsed_seconds(seconds)
+  return nil unless seconds.is_a?(Integer) && seconds >= 0
+  return "#{seconds}s" if seconds < 60
+
+  mins = seconds / 60
+  secs = seconds % 60
+  format("%dm %02ds (%ds)", mins, secs, seconds)
+end
+
+def acceptance_item_passed?(value)
+  return true if value == true
+  return %w[pass passed ok].include?(value.strip.downcase) if value.is_a?(String)
+  return false unless value.is_a?(Hash)
+
+  %w[status verdict result outcome].each do |key|
+    next unless value.key?(key)
+
+    item_val = value[key]
+    return true if item_val == true
+    return %w[pass passed ok].include?(item_val.strip.downcase) if item_val.is_a?(String)
+  end
+  value["passed"] == true || value["ok"] == true
+end
+
+def summarize_acceptance_results(results)
+  if results.is_a?(Hash)
+    passed = results.values.count { |val| acceptance_item_passed?(val) }
+    "#{passed}/#{results.size}"
+  elsif results.is_a?(Array)
+    passed = results.count { |val| acceptance_item_passed?(val) }
+    "#{passed}/#{results.length}"
+  end
+end
+
+def format_review_overview_line(review)
+  executor = md_code(review["executor"], in_table: false)
+  details = []
+  if review["track"].is_a?(String) && !review["track"].strip.empty?
+    details << "track: #{md_code(review['track'], in_table: false)}"
+  end
+  if review["mode"].is_a?(String) && !review["mode"].strip.empty?
+    details << "mode: #{md_code(review['mode'], in_table: false)}"
+  end
+  if review["methods"].is_a?(Array)
+    valid_methods = review["methods"].select { |m| m.is_a?(String) && !m.strip.empty? }
+    unless valid_methods.empty?
+      methods_text = valid_methods.map { |m| md_code(m, in_table: false) }.join("、")
+      details << "methods: #{methods_text}"
+    end
+  end
+  details.empty? ? "- #{executor}" : "- #{executor}（#{details.join('，')}）"
+end
+
+def render_status_markdown(summary, verification = nil)
+  playbook_val = summary[:playbook].is_a?(String) && !summary[:playbook].strip.empty? ?
+                   md_code(summary[:playbook]) : "-"
+  status_val = md_code(summary[:status])
+  if summary[:status] == "in_progress" && (summary[:current_step] || summary[:next_step])
+    cur = summary[:current_step] ? md_code(summary[:current_step]) : "-"
+    nxt = summary[:next_step] ? md_code(summary[:next_step]) : "-"
+    status_val = "#{status_val}（当前：#{cur}，下一步：#{nxt}）"
+  elsif summary[:status] == "halted" && summary[:current_step]
+    status_val = "#{status_val}（终止于：#{md_code(summary[:current_step])}）"
+  end
+
+  completed_val = if summary[:completed_steps].empty?
+                    "无"
+                  else
+                    summary[:completed_steps].map { |step| md_code(step) }.join(" → ")
+                  end
+
+  elapsed_text = format_elapsed_seconds(summary[:elapsed_seconds])
+  elapsed_val = elapsed_text ? md_code(elapsed_text) : "-"
+  counts_val = "回退 #{summary[:rollbacks]} 次 / 失败 #{summary[:failed_events]} 次（共 #{summary[:events_total]} 条事件）"
+  candidate_val = summary[:candidate_revision] ? md_code(summary[:candidate_revision]) : "-"
+
+  verdict_val = summary[:latest_verdict] ? md_code(summary[:latest_verdict]) : "-"
+  acceptance_summary = verification.is_a?(Hash) ? summarize_acceptance_results(verification["acceptance_results"]) : nil
+  verdict_val = "#{verdict_val}（验收项 #{acceptance_summary} 通过）" if acceptance_summary
+
+  skills_val = if summary[:triggered_skills].empty?
+                 "无（单线默认）"
+               else
+                 summary[:triggered_skills].map { |skill| md_code(skill) }.join("、")
+               end
+
+  delivery_val = summary[:delivery_status] ? md_code(summary[:delivery_status]) : "-"
+  pending_val = if summary[:pending_authorizations].empty?
+                  "无"
+                else
+                  summary[:pending_authorizations].map do |item|
+                    md_code(item.is_a?(String) ? item : JSON.generate(item))
+                  end.join("、")
+                end
+
+  rows = [
+    ["Playbook 路线", playbook_val],
+    ["状态", status_val],
+    ["已完成阶段", completed_val],
+    ["墙钟耗时", elapsed_val],
+    ["回退 / 失败", counts_val],
+    ["候选指纹", candidate_val],
+    ["最新验收结论", verdict_val],
+    ["条件 Skill", skills_val],
+    ["交付状态", delivery_val]
+  ]
+  rows << ["本地提交", md_code(summary[:commit_sha])] if summary[:commit_sha]
+  rows << ["PR 链接", md_escape_cell(summary[:pr_url])] if summary[:pr_url]
+  rows << ["待授权项", pending_val]
+  rows << ["错误摘要", md_code(summary[:last_error])] if summary[:last_error]
+
+  lines = [
+    "### Stage Playbook 审稿信任摘要",
+    "",
+    "| 维度 | 摘要 |",
+    "| --- | --- |"
+  ]
+  rows.each { |label, value| lines << "| #{label} | #{value} |" }
+
+  if verification.is_a?(Hash)
+    executor = verification["executor"]
+    has_executor = executor.is_a?(String) && !executor.strip.empty?
+    reviews = verification["reviews"].is_a?(Array) ? verification["reviews"].select { |r| r.is_a?(Hash) } : []
+    if has_executor || !reviews.empty?
+      lines << ""
+      lines << "#### 评审执行概览"
+      lines << "- 主验收：#{md_code(executor, in_table: false)}" if has_executor
+      reviews.each { |review| lines << format_review_overview_line(review) }
+    end
+  end
+
+  lines.join("\n")
 end
 
 def build_next_input(record_dir, config, options = {})
@@ -890,6 +1044,7 @@ begin
   command = positional.first
   allowed = COMMAND_ALLOWED_OPTIONS[command]
   check(allowed && (options.keys - allowed).empty?, USAGE)
+  output_text = nil
   result = case command
            when "validate"
              check(positional.length == 1, USAGE)
@@ -903,7 +1058,17 @@ begin
              { skills: calls.to_h { |call| [call.fetch("skill"), call.fetch("invocation").fetch("path")] } }
            when "status"
              check(positional.length == 1 && options.key?(:record_dir), USAGE)
-             summarize_record_dir(options[:record_dir], config)
+             format_name = options.fetch(:format, "json")
+             check(STATUS_FORMATS.include?(format_name),
+                   "invalid --format: #{format_name} (expected json or markdown)")
+             state = replay_record_dir(options[:record_dir], config)
+             summary = build_status_summary(state)
+             if format_name == "markdown"
+               output_text = render_status_markdown(summary, state[:artifacts]["verification_record"])
+               nil
+             else
+               summary
+             end
            when "next-input"
              check(positional.length == 1 && options.key?(:record_dir), USAGE)
              build_next_input(options[:record_dir], config, options)
@@ -940,7 +1105,11 @@ begin
            else
              raise ArgumentError, USAGE
            end
-  puts JSON.generate({ ok: true }.merge(result))
+  if output_text
+    puts output_text
+  else
+    puts JSON.generate({ ok: true }.merge(result))
+  end
 rescue ArgumentError, KeyError, TypeError, SystemCallError, JSON::ParserError, Psych::Exception => error
   warn JSON.generate(ok: false, error: error.message)
   exit 1

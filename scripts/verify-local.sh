@@ -35,6 +35,7 @@ run_step() {
 
 check_sh_syntax() {
     sh -n "$project/scripts/fetch-skills.sh" &&
+        sh -n "$project/scripts/init-repo.sh" &&
         sh -n "$project/scripts/verify-local.sh" &&
         sh -n "$project/templates/verify-local.template.sh"
 }

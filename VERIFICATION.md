@@ -114,3 +114,14 @@
   - `check_cross_repo_external_flow`：在仓库外临时业务目录以外部 `cwd` 驱动 `scripts/workflow_stage.rb` 完整走通五阶段 `design → plan → implement → verify → deliver → done`（全程 `--record-dir`，候选步骤配 `--base-dir .`、`--candidate-file` 与 `--verify-candidate`，含磁盘文件篡改拒绝、`local_ready` 交付收尾、`status` 汇总与终态 `next-input` 核验）。
 - 全量实跑验证：通过 `./scripts/verify-local.sh`（9/9 全绿，82 个已跟踪文件隐私扫描零匹配）以及从仓库外独立空工作目录调用 `./scripts/verify-local.sh` 全部通过。
 - 验证边界说明：本轮验证覆盖驱动 Skill 结构与软链定位、模板在临时外部业务仓的真实执行、跨仓库外挂五阶段 CLI 端到端闭环及全量离线/Skill 审计；未在 Claude Code / Codex / Cursor / Pi 宿主客户端中分别执行真实 UI 会话加载与外部网络 `git clone` 实测。
+
+## 一键业务仓接入脚本与 `status --format markdown` PR 信任摘要
+
+- 新增面向团队成员复用与审稿的两项能力（冻结的历史配置 [recorded-stage-config.yaml](workflow-experiment/recorded-stage-config.yaml)、候选与汇总保持零改动）：
+  - **一键业务仓接入脚本**（[scripts/init-repo.sh](scripts/init-repo.sh)）：POSIX `sh`（兼容 macOS `/bin/sh` 与 Linux `dash`），支持 `--target`（含空格路径）、`--verify-cmd`、`--record-root`、`--playbook-ref`（默认 `$STAGE_PLAYBOOK_DIR`，绝不向业务仓写入个人本机绝对路径）、`--install-skill`（冲突时安全报错退出不覆盖、同目标软链幂等跳过）与 `--dry-run`（零落盘），非法参数返回退出码 `2` 并输出 usage；按序幂等处理 `scripts/verify-local.sh`（存在则保留）、`AGENTS.md`（`<!-- stage-playbook:start/end -->` 标记块新建/安全追加/幂等跳过）、`.gitignore`（忽略留档目录不重复追加）与只读 `fetch-skills.sh --check` 提示（未就绪仅告警不阻断）。已将 `sh -n "$project/scripts/init-repo.sh"` 纳入 [verify-local.sh](scripts/verify-local.sh) 的 `sh-syntax` 检查。
+  - **PR 30 秒审稿信任摘要**（[workflow_stage.rb](scripts/workflow_stage.rb) `status --record-dir DIR --format markdown`）：在 `COMMAND_ALLOWED_OPTIONS` 中仅允许 `status` 接收 `--format`（支持 `--format VALUE` 与 `--format=VALUE`，合法值仅限 `json` / `markdown`，默认 `json` 与原输出逐字节一致；非法值或非 `status` 子命令返回标准 JSON 错误并退出 `1`）。Markdown 输出由纯函数基于统一重放状态渲染（不接收也不输出 `--record-dir` 本机路径、不透出 `reviews[].record` 路径），包含 Playbook 路线、状态、已完成阶段、墙钟耗时、回退与失败计数、候选指纹、最新验收结论与 `acceptance_results`（兼容 Hash/Array）通过/总数、条件 Skill（无则显式标注单线默认）、评审执行概览、交付状态、可选 `commit_sha`/`pr_url`、待授权项与错误摘要，并安全转义表格单元格中的 `|`、换行符与反引号。同步更新 [workflow-experiment/results/inputs.json](workflow-experiment/results/inputs.json) 中 `scripts/workflow_stage.rb` 的 SHA-256。
+- 扩展 [check-workflow.py](scripts/check-workflow.py) 并行套件新增两项端到端验证：
+  - `check_status_markdown_format`：覆盖 `--format json` / `--format=json` 向后兼容逐字节等价、单线完成态、多轮回退 + 失败事件 + 多评审 + Array 验收项 + `commit_sha`/`pr_url`、`blocked`/`halted` 与纯失败错误态、单元格 `|` / 换行 / 反引号转义及表格列完整度、零本机路径与 `reviews[].record` 泄露，以及非法 `--format` 与非 `status` 拦截。
+  - `check_init_repo_script`：覆盖 `sh -n` 与可执行权限、含空格空目录 `--dry-run` 零落盘与正式初始化及幂等重跑、已有 `verify-local.sh` / 无尾随换行 `AGENTS.md` 与 `.gitignore` 保护追加、含 `&` 的自定义 `--verify-cmd` 字面替换、`--install-skill` 软链创建/幂等/目录与异目标软链冲突零破坏拒绝、缺失固定 Skill 时的只读告警非阻断、非法参数退出码 `2` 与生成 `AGENTS.md` 零本机绝对路径校验。
+- 全量实跑验证：通过 `./scripts/verify-local.sh`（9/9 全绿，83 个已跟踪文件隐私扫描零匹配）以及从仓库外独立空工作目录调用 `./scripts/verify-local.sh`、`init-repo.sh` 与 `workflow_stage.rb status --format markdown` 全部通过。
+- 验证边界说明：本轮验证在 macOS `/bin/sh`、Ruby 2.6.10 与 Python 3.9.6 环境下完成全量功能、幂等、隐私与负向边界实测；Linux `dash` 实机运行与 GitHub Actions 远端 CI 需待授权推送分支并开 PR 后由远端工作流实测确认。
