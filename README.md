@@ -23,11 +23,27 @@ cd ~/stage-playbook && ./scripts/fetch-skills.sh
 
 四套上游 checkout 全部干净且匹配固定提交时，`--check` 逐行输出仓库名与提交 SHA 并返回退出码 `0`。
 
-### 第 2 步：接入你的 Agent 与业务仓库（任选其一或叠加）
+### 第 2 步：接入你的 Agent 与业务仓库（推荐一键初始化）
 
-**方式 A（推荐）：安装开箱即用的驱动 Skill**
+**方式 A（推荐）：一键接入任意业务仓库（`scripts/init-repo.sh`）**
 
-将本仓的 [skills/stage-playbook](skills/stage-playbook/SKILL.md) 软链到你的 Agent Skills 目录；通过软链安装时 Skill 会自动穿透定位到 `~/stage-playbook`，无需硬编码路径：
+在业务仓库根目录（或通过 `--target DIR` 指定）执行一次幂等初始化脚本，即可自动补齐 `scripts/verify-local.sh`（若已存在则保留）、向 `AGENTS.md` 写入带 `<!-- stage-playbook:start/end -->` 标记的规范块（默认使用 `$STAGE_PLAYBOOK_DIR`，绝不写入个人本机绝对路径）、确保 `.gitignore` 忽略留档目录，并可顺带软链安装 `stage-playbook` 驱动 Skill：
+
+```sh
+# 预览将执行的动作（不改磁盘）
+~/stage-playbook/scripts/init-repo.sh --target /path/to/your-repo --dry-run
+
+# 正式接入业务仓，并顺带安装跨平台驱动 Skill 软链
+~/stage-playbook/scripts/init-repo.sh \
+  --target /path/to/your-repo \
+  --install-skill ~/.agents/skills
+```
+
+支持可选参数：`--verify-cmd CMD`（默认 `./scripts/verify-local.sh`）、`--record-root DIR`（默认 `.workflow-skills/runs`）、`--playbook-ref REF`（默认 `$STAGE_PLAYBOOK_DIR`）、`--install-skill SKILLS_DIR`（遇冲突不覆盖）与 `--dry-run`。重复执行完全幂等，末尾附只读依赖自检提示。
+
+**方式 B：手动软链驱动 Skill 或复制模板**
+
+1. 仅安装驱动 Skill 时，可将本仓 [skills/stage-playbook](skills/stage-playbook/SKILL.md) 软链到你的 Agent Skills 目录（软链自动穿透定位到 `~/stage-playbook`，无需硬编码路径；若选择复制，额外设置 `export STAGE_PLAYBOOK_DIR=~/stage-playbook`）：
 
 ```sh
 # 通用跨平台目录（Codex / Antigravity / Pi 等）
@@ -37,13 +53,7 @@ mkdir -p ~/.agents/skills && ln -s ~/stage-playbook/skills/stage-playbook ~/.age
 mkdir -p ~/.claude/skills && ln -s ~/stage-playbook/skills/stage-playbook ~/.claude/skills/stage-playbook
 ```
 
-若选择复制而非软链，额外设置环境变量 `export STAGE_PLAYBOOK_DIR=~/stage-playbook` 即可自动定位。
-
-**方式 B：复制跨仓库模板到业务仓库**
-
-1. 将 [templates/AGENTS.snippet.md](templates/AGENTS.snippet.md) 粘贴进业务仓库的 `AGENTS.md` 或 `CLAUDE.md`，替换 `<STAGE_PLAYBOOK_DIR>`、`<VERIFY_CMD>` 与 `<RECORD_ROOT>` 三个占位符。
-2. 若业务仓库尚无单命令本地验证入口，复制 [templates/verify-local.template.sh](templates/verify-local.template.sh) 为业务仓库的 `scripts/verify-local.sh`（`chmod +x scripts/verify-local.sh`），按项目语言替换里面的 lint 与测试步骤。
-3. 把留档目录（如 `.workflow-skills/`）加入业务仓库 `.gitignore`，避免临时证据混入提交。
+2. 手动接入业务仓模板：复制 [templates/AGENTS.snippet.md](templates/AGENTS.snippet.md) 到 `AGENTS.md` / `CLAUDE.md` 并替换 3 个占位符；按需复制 [templates/verify-local.template.sh](templates/verify-local.template.sh) 为 `scripts/verify-local.sh`（`chmod +x`）；将 `.workflow-skills/` 加入 `.gitignore`。
 
 ### 第 3 步：直接对 Agent 这样说
 
@@ -99,8 +109,9 @@ printf '%s\n' '{"artifacts":{},"risks":[]}' |
 "$CLI" next-input --record-dir "$RECORD_DIR" |
   "$CLI" enter feature verify --record-dir "$RECORD_DIR" --verify-candidate --base-dir .
 
-# 5. 随时只读查看进度、回退计数、交付元数据与待授权项
+# 5. 随时只读查看进度、回退计数、交付元数据与待授权项（--format markdown 可直接贴入 PR 正文）
 "$CLI" status --record-dir "$RECORD_DIR"
+"$CLI" status --record-dir "$RECORD_DIR" --format markdown
 ```
 
 ### 在本仓本地自检与最小示例
@@ -118,7 +129,7 @@ printf '%s\n' '{"artifacts":{},"risks":[]}' |
 
 两个最小输入从需求或诊断已经形成 `brief` 的时点开始。阶段入口返回 `tracks`，其中的 `invocation.path` 指向原始 `SKILL.md`，`resource_dir` 是其相对资源的起点。主 Agent 读取文件，按适用范围调用其中的方法，再提交包含阶段输出的 JSON 给 `finish`。完整交接及回退示例见 [执行说明](workflow-execution.md)。
 
-CLI 检查结构、必填字段和关联版本，按风险筛选分工，并根据验收结论路由。主 Agent 承担实际代理派发、代码修改、测试、证据判断和合并。Skill 绑定检查核对文件可读性。已有 Skill checkout 的版本检查由获取脚本完成。CLI 同时提供可选的 `--record-dir DIR` 自动留档每次 `enter`/`finish` 快照与回执、`status --record-dir DIR` 只读汇总留档进度、交付元数据（`commit_sha` / `pr_url`）与待授权项、`next-input --record-dir DIR` 只读续跑输入组装（支持 `--candidate-manifest PATH|-` 与 `--candidate-file FILE...` 注入候选指纹）、`candidate-manifest` / `--verify-candidate` 未提交候选文件指纹核对，以及 `verification_record.reviews` 评审执行者与候选指纹关联校验，用法见 [执行说明](workflow-execution.md)。
+CLI 检查结构、必填字段和关联版本，按风险筛选分工，并根据验收结论路由。主 Agent 承担实际代理派发、代码修改、测试、证据判断和合并。Skill 绑定检查核对文件可读性。已有 Skill checkout 的版本检查由获取脚本完成。CLI 同时提供可选的 `--record-dir DIR` 自动留档每次 `enter`/`finish` 快照与回执、`status --record-dir DIR [--format json|markdown]` 只读汇总留档进度、评审概览、交付元数据（`commit_sha` / `pr_url`）与待授权项（`--format markdown` 直接输出面向 PR 审稿人的 30 秒信任摘要，不泄露本机留档路径）、`next-input --record-dir DIR` 只读续跑输入组装（支持 `--candidate-manifest PATH|-` 与 `--candidate-file FILE...` 注入候选指纹）、`candidate-manifest` / `--verify-candidate` 未提交候选文件指纹核对，以及 `verification_record.reviews` 评审执行者与候选指纹关联校验，用法见 [执行说明](workflow-execution.md)。
 
 ## 固定 Skill 来源
 
@@ -186,7 +197,7 @@ python3 -B scripts/check-workflow.py
 - [workflow-stage-config.yaml](workflow-stage-config.yaml) · 两条路线、共用阶段和 Skill 绑定
 - [workflow-execution.md](workflow-execution.md) · CLI 输入、交接与回退协议
 - [examples/](examples/) · 两条路线的起步输入
-- [scripts/](scripts/) · 阶段 CLI、依赖获取和路线验证
+- [scripts/](scripts/) · 阶段 CLI（[workflow_stage.rb](scripts/workflow_stage.rb)）、业务仓一键接入（[init-repo.sh](scripts/init-repo.sh)）、依赖获取（[fetch-skills.sh](scripts/fetch-skills.sh)）和本地验证（[verify-local.sh](scripts/verify-local.sh) / [check-workflow.py](scripts/check-workflow.py)）
 - [workflow-experiment/](workflow-experiment/) · 合成输入、提示词、测试、公开证据和 HTML 报告
 - [VERIFICATION.md](VERIFICATION.md) · 发布包验证记录
 

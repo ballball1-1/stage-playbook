@@ -118,6 +118,9 @@ printf '%s\n' '{"artifacts":{},"risks":[]}' |
 
 # 3. 完成 verify（合并 verification_record 后提交）与进入/完成 deliver 同理带 --verify-candidate --base-dir "$REPO_DIR"
 "$CLI" status --record-dir "$RECORD_DIR"
+
+# 4. 交付开 PR 或交由同事审稿时，导出可直接粘贴的 30 秒 Markdown 信任摘要（不含本机路径）
+"$CLI" status --record-dir "$RECORD_DIR" --format markdown
 ```
 
 各阶段最小必填字段速查：
@@ -146,7 +149,7 @@ printf '%s\n' '{"artifacts":{},"risks":[]}' |
 ## 5. 回退复核与同指纹复用策略
 
 - **二轮回退定向差量独立复核**：若首轮 `verify` 返回 `implementation_gap` 回退并仅对已定位缺陷做局部修复，二轮复验先运行业务仓全量本地验证命令（如 `./scripts/verify-local.sh`），全绿后再针对首轮阻塞项与改动差量执行定向独立复核闭环，不必冷启动重复整轮多视角泛审。
-- **交付阶段同指纹复用**：`verify` 返回 `pass` 后若工作树候选文件未变更，`deliver` 直接复用同一 `candidate_revision` / `file_sha256` 的验收证据，不重复全量重跑测试。
+- **交付阶段同指纹复用**：`verify` 返回 `pass` 后若工作树候选文件未变更，`deliver` 直接复用同一 `candidate_revision` / `file_sha256` 的验收证据，不重复全量重跑测试；获授权开 PR 时可直接用 `"$CLI" status --record-dir "$RECORD_DIR" --format markdown` 生成 30 秒审稿信任摘要贴入 PR 正文。
 
 ## 6. 自治边界与不可逆外部写入红线
 

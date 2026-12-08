@@ -1743,6 +1743,485 @@ def check_cross_repo_external_flow():
     return "cross-repo external flow: full 5-stage feature -> done with --base-dir and --verify-candidate passed"
 
 
+def invoke_raw(*args, state=None, raw=None, cli=CLI, cwd=None):
+    return subprocess.run(
+        ["ruby", str(cli), *args],
+        input=raw if raw is not None else (json.dumps(state) if state is not None else None),
+        text=True, encoding="utf-8", capture_output=True, cwd=cwd,
+    )
+
+
+def assert_markdown_table_clean(markdown_text):
+    table_lines = [line for line in markdown_text.splitlines() if line.startswith("|")]
+    assert len(table_lines) >= 4, markdown_text
+    for line in table_lines:
+        unescaped_pipes = re.findall(r"(?<!\\)\|", line)
+        assert len(unescaped_pipes) == 3, f"broken Markdown table row ({len(unescaped_pipes)} unescaped pipes): {line}"
+
+
+def check_status_markdown_format():
+    with TemporaryDirectory() as directory:
+        root_tmp = Path(directory)
+
+        # 1. Standard single-track feature run -> done (also verify byte-identical JSON backward compatibility).
+        single_dir = root_tmp / "private-single-record-dir" / "run-alpha"
+        brief = {
+            "revision": "design-v1",
+            "scope": "add markdown status",
+            "design_decision": "render pure summary from replay state",
+            "acceptance": {"F1": "json unchanged", "F2": "markdown clean"},
+        }
+        plan = {
+            "brief_revision": "design-v1",
+            "tasks": ["T1"],
+            "acceptance_mapping": ["F1->T1", "F2->T1"],
+            "unresolved": [],
+        }
+        cand = {"revision": "sha256:" + "1" * 64}
+        ver_single = {
+            "candidate_revision": cand["revision"],
+            "acceptance_results": {"F1": "pass", "F2": {"status": "passed"}},
+            "findings": [],
+            "verdict": "pass",
+        }
+        deliv_single = {
+            "candidate_revision": cand["revision"],
+            "status": "local_ready",
+            "actions": ["verified local suite", "created local commit"],
+            "pending_authorizations": ["git push"],
+        }
+        invoke("enter", "feature", "design", "--record-dir", str(single_dir), state={"artifacts": {}, "risks": []})
+        invoke("finish", "feature", "design", "--record-dir", str(single_dir), state={"artifacts": {"brief": brief}})
+        invoke("enter", "feature", "plan", "--record-dir", str(single_dir), state={"artifacts": {"brief": brief}})
+        invoke("finish", "feature", "plan", "--record-dir", str(single_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan}})
+        invoke("enter", "feature", "implement", "--record-dir", str(single_dir), state={"artifacts": {"plan_record": plan}})
+        invoke("finish", "feature", "implement", "--record-dir", str(single_dir),
+               state={"artifacts": {"plan_record": plan, "candidate": cand}})
+        invoke("enter", "feature", "verify", "--record-dir", str(single_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand}})
+        invoke("finish", "feature", "verify", "--record-dir", str(single_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand, "verification_record": ver_single}})
+        invoke("enter", "feature", "deliver", "--record-dir", str(single_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand, "verification_record": ver_single}})
+        invoke("finish", "feature", "deliver", "--record-dir", str(single_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand,
+                                    "verification_record": ver_single, "delivery_record": deliv_single}})
+
+        before_files = sorted(p.name for p in single_dir.iterdir())
+        raw_default = invoke_raw("status", "--record-dir", str(single_dir))
+        raw_json_flag = invoke_raw("status", "--record-dir", str(single_dir), "--format", "json")
+        raw_json_eq = invoke_raw("status", "--record-dir", str(single_dir), "--format=json")
+        assert raw_default.returncode == 0 and raw_json_flag.returncode == 0 and raw_json_eq.returncode == 0
+        assert raw_default.stdout == raw_json_flag.stdout == raw_json_eq.stdout, (raw_default.stdout, raw_json_flag.stdout)
+
+        raw_md = invoke_raw("status", "--record-dir", str(single_dir), "--format", "markdown")
+        raw_md_eq = invoke_raw("status", "--record-dir", str(single_dir), "--format=markdown")
+        assert raw_md.returncode == 0 and raw_md_eq.returncode == 0, raw_md.stderr
+        assert raw_md.stdout == raw_md_eq.stdout
+        assert sorted(p.name for p in single_dir.iterdir()) == before_files
+        md_single = raw_md.stdout
+        assert_markdown_table_clean(md_single)
+        for token in (
+            "### Stage Playbook 审稿信任摘要",
+            "`feature`",
+            "`done`",
+            "`design` → `plan` → `implement` → `verify` → `deliver`",
+            "回退 0 次 / 失败 0 次",
+            cand["revision"],
+            "`pass`（验收项 2/2 通过）",
+            "无（单线默认）",
+            "`local_ready`",
+            "`git push`",
+        ):
+            assert token in md_single, (token, md_single)
+        assert str(single_dir) not in md_single and "private-single-record-dir" not in md_single, md_single
+        assert "#### 评审执行概览" not in md_single, md_single
+
+        # 2. Multi-round rollback + failed event + independent reviews + Array acceptance_results + commit_sha/pr_url.
+        rich_dir = root_tmp / "private-rich-record-dir" / "run-beta"
+        invoke("enter", "feature", "design", "--record-dir", str(rich_dir),
+               state={"artifacts": {}, "risks": ["multi_perspective_consensus"]})
+        invoke("finish", "feature", "design", "--record-dir", str(rich_dir),
+               state={"artifacts": {"brief": brief}, "risks": ["multi_perspective_consensus"]})
+        invoke("enter", "feature", "plan", "--record-dir", str(rich_dir), state={"artifacts": {"brief": brief}})
+        invoke("finish", "feature", "plan", "--record-dir", str(rich_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan}})
+        invoke("enter", "feature", "implement", "--record-dir", str(rich_dir), state={"artifacts": {"plan_record": plan}})
+        invoke("finish", "feature", "implement", "--record-dir", str(rich_dir),
+               state={"artifacts": {"plan_record": plan, "candidate": cand}})
+        invoke("enter", "feature", "verify", "--record-dir", str(rich_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand},
+                      "risks": ["multi_perspective_consensus"]})
+        invoke("finish", "feature", "verify", "--record-dir", str(rich_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand,
+                                    "verification_record": {**ver_single, "verdict": "implementation_gap"}}})
+        invoke("enter", "feature", "implement", "--record-dir", str(rich_dir), raw="{", error="unexpected")
+        cand2 = {"revision": "sha256:" + "2" * 64}
+        invoke("enter", "feature", "implement", "--record-dir", str(rich_dir), state={"artifacts": {"plan_record": plan}})
+        invoke("finish", "feature", "implement", "--record-dir", str(rich_dir),
+               state={"artifacts": {"plan_record": plan, "candidate": cand2}})
+        invoke("enter", "feature", "verify", "--record-dir", str(rich_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand2},
+                      "risks": ["multi_perspective_consensus"]})
+        ver_rich = {
+            "candidate_revision": cand2["revision"],
+            "executor": "main-agent",
+            "acceptance_results": [
+                {"id": "F1", "status": "pass"},
+                {"id": "F2", "passed": True},
+                {"id": "F3", "status": "fail"},
+            ],
+            "findings": [],
+            "verdict": "pass",
+            "reviews": [
+                {
+                    "executor": "reviewer-a",
+                    "track": "independent_review",
+                    "mode": "subagent",
+                    "methods": ["pstack/blast-radius", "pstack/interrogate"],
+                    "record": "/secret-review-path/r1.md",
+                    "candidate_revision": cand2["revision"],
+                },
+                {
+                    "executor": "reviewer-b",
+                    "track": "independent_review",
+                    "mode": "subagent",
+                    "methods": ["mattpocock/code-review"],
+                    "candidate_revision": cand2["revision"],
+                },
+            ],
+        }
+        invoke("finish", "feature", "verify", "--record-dir", str(rich_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand2, "verification_record": ver_rich}})
+        invoke("enter", "feature", "deliver", "--record-dir", str(rich_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand2, "verification_record": ver_rich}})
+        deliv_rich = {
+            "candidate_revision": cand2["revision"],
+            "status": "delivered",
+            "actions": ["verified", "committed", "pushed"],
+            "pending_authorizations": [],
+            "commit_sha": "4bca8f3010f8a4cfdce9ba34403296eb598dd12b",
+            "pr_url": "https://github.com/example/stage-playbook/pull/42",
+        }
+        invoke("finish", "feature", "deliver", "--record-dir", str(rich_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand2,
+                                    "verification_record": ver_rich, "delivery_record": deliv_rich}})
+        md_rich = invoke_raw("status", "--record-dir", str(rich_dir), "--format", "markdown")
+        assert md_rich.returncode == 0, md_rich.stderr
+        assert_markdown_table_clean(md_rich.stdout)
+        for token in (
+            "回退 1 次 / 失败 1 次",
+            cand2["revision"],
+            "`pass`（验收项 2/3 通过）",
+            "`pstack/blast-radius`",
+            "`mattpocock/code-review`",
+            "`4bca8f3010f8a4cfdce9ba34403296eb598dd12b`",
+            "https://github.com/example/stage-playbook/pull/42",
+            "#### 评审执行概览",
+            "- 主验收：`main-agent`",
+            "`reviewer-a`（track: `independent_review`，mode: `subagent`，methods: `pstack/blast-radius`、`pstack/interrogate`）",
+            "`reviewer-b`（track: `independent_review`，mode: `subagent`，methods: `mattpocock/code-review`）",
+            "| 待授权项 | 无 |",
+        ):
+            assert token in md_rich.stdout, (token, md_rich.stdout)
+        assert "单线默认" not in md_rich.stdout
+        assert str(rich_dir) not in md_rich.stdout and "private-rich-record-dir" not in md_rich.stdout
+        assert "secret-review-path" not in md_rich.stdout
+
+        # 3. Halted (blocked) state & all-failed error state.
+        blocked_dir = root_tmp / "private-blocked-dir"
+        invoke("finish", "feature", "verify", "--record-dir", str(blocked_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand,
+                                    "verification_record": {**ver_single, "acceptance_results": {"F1": "fail"}, "verdict": "blocked"}}})
+        md_blocked = invoke_raw("status", "--record-dir", str(blocked_dir), "--format", "markdown")
+        assert md_blocked.returncode == 0, md_blocked.stderr
+        assert_markdown_table_clean(md_blocked.stdout)
+        assert "`halted`（终止于：`verify`）" in md_blocked.stdout, md_blocked.stdout
+        assert "`blocked`（验收项 0/1 通过）" in md_blocked.stdout, md_blocked.stdout
+        assert str(blocked_dir) not in md_blocked.stdout and "private-blocked-dir" not in md_blocked.stdout
+
+        fail_dir = root_tmp / "private-fail-dir"
+        invoke("enter", "feature", "plan", "--record-dir", str(fail_dir), state={"artifacts": {}}, error="missing artifact: brief")
+        md_fail = invoke_raw("status", "--record-dir", str(fail_dir), "--format", "markdown")
+        assert md_fail.returncode == 0, md_fail.stderr
+        assert_markdown_table_clean(md_fail.stdout)
+        assert "| 已完成阶段 | 无 |" in md_fail.stdout, md_fail.stdout
+        assert "| 错误摘要 | `missing artifact: brief` |" in md_fail.stdout, md_fail.stdout
+        assert str(fail_dir) not in md_fail.stdout and "private-fail-dir" not in md_fail.stdout
+
+        # 4. Special-character escaping (pipes, newlines, backticks) in table cells and review overview.
+        escape_dir = root_tmp / "private-escape-dir"
+        ver_esc = {
+            "candidate_revision": cand["revision"],
+            "executor": "exec\nline2",
+            "acceptance_results": {"F1": "pass"},
+            "findings": [],
+            "verdict": "pass",
+            "reviews": [
+                {
+                    "executor": "rev|pipe\nnext",
+                    "track": "independent_review",
+                    "mode": "subagent\tmode",
+                    "methods": ["pstack/interrogate"],
+                    "candidate_revision": cand["revision"],
+                }
+            ],
+        }
+        deliv_esc = {
+            "candidate_revision": cand["revision"],
+            "status": "local|ready\nnext",
+            "actions": ["done"],
+            "pending_authorizations": ["git push | origin\n--tags", "run `gh pr create`"],
+        }
+        invoke("finish", "feature", "deliver", "--record-dir", str(escape_dir),
+               state={"artifacts": {"brief": brief, "plan_record": plan, "candidate": cand,
+                                    "verification_record": ver_esc, "delivery_record": deliv_esc}})
+        invoke("enter", "feature", "plan", "--record-dir", str(escape_dir),
+               raw='{"artifacts":{"brief":1}}\n|bad', error="unexpected")
+        md_esc = invoke_raw("status", "--record-dir", str(escape_dir), "--format", "markdown")
+        assert md_esc.returncode == 0, md_esc.stderr
+        assert_markdown_table_clean(md_esc.stdout)
+        assert r"`local\|ready next`" in md_esc.stdout, md_esc.stdout
+        assert r"`git push \| origin --tags`" in md_esc.stdout, md_esc.stdout
+        assert "`` run `gh pr create` ``" in md_esc.stdout, md_esc.stdout
+        assert "- 主验收：`exec line2`" in md_esc.stdout, md_esc.stdout
+        assert "- `rev|pipe next`（track: `independent_review`，mode: `subagent mode`，methods: `pstack/interrogate`）" in md_esc.stdout, md_esc.stdout
+        assert str(escape_dir) not in md_esc.stdout and "private-escape-dir" not in md_esc.stdout
+
+        # 5. Boundary errors: invalid --format values and --format rejected on non-status commands.
+        for bad_args in (
+            ("status", "--record-dir", str(single_dir), "--format", "html"),
+            ("status", "--record-dir", str(single_dir), "--format=JSON"),
+            ("status", "--record-dir", str(single_dir), "--format", ""),
+            ("status", "--record-dir", str(single_dir), "--format"),
+        ):
+            proc = invoke_raw(*bad_args)
+            assert proc.returncode == 1, (bad_args, proc.returncode, proc.stdout, proc.stderr)
+            err = json.loads(proc.stderr)
+            assert err["ok"] is False and err["error"], (bad_args, err)
+
+        for non_status_args in (
+            ("validate", "--format", "markdown"),
+            ("validate-skills", "--format=json"),
+            ("next-input", "--record-dir", str(single_dir), "--format", "markdown"),
+            ("candidate-manifest", "--format", "json", "README.md"),
+            ("enter", "feature", "design", "--format", "markdown"),
+            ("finish", "feature", "design", "--format=markdown"),
+        ):
+            proc = invoke_raw(*non_status_args, state={"artifacts": {}})
+            assert proc.returncode == 1, (non_status_args, proc.returncode, proc.stdout, proc.stderr)
+            err = json.loads(proc.stderr)
+            assert err["ok"] is False and "usage:" in err["error"], (non_status_args, err)
+
+    return "status --format markdown: json parity, single/multi-review summaries, halted/error states, escaping, privacy & CLI guards passed"
+
+
+def check_init_repo_script():
+    init_script = ROOT / "scripts/init-repo.sh"
+    assert init_script.is_file(), f"missing {init_script}"
+    assert os.access(init_script, os.X_OK), f"not executable: {init_script}"
+    syntax = subprocess.run(["sh", "-n", str(init_script)], text=True, capture_output=True)
+    assert syntax.returncode == 0, syntax.stderr
+
+    local_path_re = re.compile(
+        r"(?:"
+        + "/" + r"Users/"
+        + r"|" + "/" + r"home/"
+        + r"|" + "/" + r"private/var/"
+        + r"|" + "Library/" + r"Application Support"
+        + r"|[A-Za-z]:\\" + r"Users\\"
+        + r")"
+    )
+
+    with TemporaryDirectory() as directory:
+        tmp = Path(directory)
+
+        # 1. Empty directory with spaces: --dry-run makes zero disk changes; real run creates files; rerun is idempotent.
+        spaced_repo = tmp / "my biz repo"
+        spaced_repo.mkdir()
+        dry = subprocess.run([str(init_script), "--target", str(spaced_repo), "--dry-run"],
+                             cwd=tmp, text=True, capture_output=True)
+        assert dry.returncode == 0, dry.stderr
+        assert "[dry-run]" in dry.stdout and "Next steps:" in dry.stdout, dry.stdout
+        assert list(spaced_repo.iterdir()) == [], list(spaced_repo.iterdir())
+
+        first = subprocess.run([str(init_script), "--target", str(spaced_repo)],
+                               cwd=tmp, text=True, capture_output=True)
+        assert first.returncode == 0, first.stderr
+        assert "[check] pinned upstream skills: OK" in first.stdout, first.stdout
+
+        verify_sh = spaced_repo / "scripts/verify-local.sh"
+        agents_md = spaced_repo / "AGENTS.md"
+        gitignore = spaced_repo / ".gitignore"
+        assert verify_sh.is_file() and os.access(verify_sh, os.X_OK)
+        assert verify_sh.read_bytes() == (ROOT / "templates/verify-local.template.sh").read_bytes()
+        verify_run = subprocess.run([str(verify_sh)], cwd=spaced_repo, text=True, capture_output=True)
+        assert verify_run.returncode == 0 and "ALL PASS (1/1)" in verify_run.stdout, verify_run.stderr or verify_run.stdout
+
+        agents_text = agents_md.read_text(encoding="utf-8")
+        assert "<!-- stage-playbook:start -->" in agents_text and "<!-- stage-playbook:end -->" in agents_text, agents_text
+        assert "$STAGE_PLAYBOOK_DIR/scripts/workflow_stage.rb" in agents_text, agents_text
+        assert "./scripts/verify-local.sh" in agents_text, agents_text
+        assert ".workflow-skills/runs" in agents_text, agents_text
+        for placeholder in ("<STAGE_PLAYBOOK_DIR>", "<VERIFY_CMD>", "<RECORD_ROOT>"):
+            assert placeholder not in agents_text, placeholder
+        assert not local_path_re.search(agents_text), agents_text
+        assert str(ROOT) not in agents_text, agents_text
+
+        gitignore_text = gitignore.read_text(encoding="utf-8")
+        assert ".workflow-skills/\n" == gitignore_text, repr(gitignore_text)
+
+        rerun = subprocess.run([str(init_script), "--target", str(spaced_repo)],
+                               cwd=tmp, text=True, capture_output=True)
+        assert rerun.returncode == 0, rerun.stderr
+        assert "[skip] scripts/verify-local.sh" in rerun.stdout, rerun.stdout
+        assert "[skip] AGENTS.md" in rerun.stdout, rerun.stdout
+        assert "[skip] .gitignore" in rerun.stdout, rerun.stdout
+        assert agents_md.read_text(encoding="utf-8") == agents_text
+        assert gitignore.read_text(encoding="utf-8") == gitignore_text
+
+        # 2. Existing files protection, append without trailing newline, custom verify-cmd with '&', custom record-root.
+        existing_repo = tmp / "existing repo"
+        (existing_repo / "scripts").mkdir(parents=True)
+        custom_verify = existing_repo / "scripts/verify-local.sh"
+        custom_verify.write_text("#!/bin/sh\necho custom-keep\n", encoding="utf-8")
+        existing_agents = existing_repo / "AGENTS.md"
+        existing_agents.write_text("# Existing Guide", encoding="utf-8")
+        existing_gi = existing_repo / ".gitignore"
+        existing_gi.write_text("node_modules/", encoding="utf-8")
+
+        upd = subprocess.run([str(init_script), "--target", str(existing_repo)],
+                             cwd=tmp, text=True, capture_output=True)
+        assert upd.returncode == 0, upd.stderr
+        assert custom_verify.read_text(encoding="utf-8") == "#!/bin/sh\necho custom-keep\n"
+        updated_agents = existing_agents.read_text(encoding="utf-8")
+        assert updated_agents.startswith("# Existing Guide\n\n<!-- stage-playbook:start -->\n"), repr(updated_agents[:80])
+        assert updated_agents.count("<!-- stage-playbook:start -->") == 1
+        assert existing_gi.read_text(encoding="utf-8") == "node_modules/\n.workflow-skills/\n"
+
+        upd2 = subprocess.run([str(init_script), "--target", str(existing_repo)],
+                              cwd=tmp, text=True, capture_output=True)
+        assert upd2.returncode == 0, upd2.stderr
+        assert existing_agents.read_text(encoding="utf-8") == updated_agents
+        assert existing_gi.read_text(encoding="utf-8") == "node_modules/\n.workflow-skills/\n"
+
+        custom_repo = tmp / "custom-repo"
+        custom_repo.mkdir()
+        cust = subprocess.run(
+            [str(init_script), "--target", str(custom_repo),
+             "--verify-cmd", "ruff check . && pytest -q",
+             "--record-root", ".stage-runs/tasks",
+             "--playbook-ref", "$TEAM_PLAYBOOK_HOME"],
+            cwd=tmp, text=True, capture_output=True,
+        )
+        assert cust.returncode == 0, cust.stderr
+        assert not (custom_repo / "scripts/verify-local.sh").exists()
+        cust_agents = (custom_repo / "AGENTS.md").read_text(encoding="utf-8")
+        assert "ruff check . && pytest -q" in cust_agents, cust_agents
+        assert "$TEAM_PLAYBOOK_HOME/scripts/workflow_stage.rb" in cust_agents, cust_agents
+        assert ".stage-runs/tasks" in cust_agents, cust_agents
+        assert (custom_repo / ".gitignore").read_text(encoding="utf-8") == ".stage-runs/tasks/\n"
+
+        # 3. --install-skill symlink creation, idempotent re-run, and safe conflict rejection.
+        skills_dir = tmp / "agent skills dir"
+        link_repo = tmp / "link-repo"
+        link_repo.mkdir()
+        dry_link = subprocess.run(
+            [str(init_script), "--target", str(link_repo), "--install-skill", str(skills_dir), "--dry-run"],
+            cwd=tmp, text=True, capture_output=True,
+        )
+        assert dry_link.returncode == 0 and not skills_dir.exists(), (dry_link.stderr, skills_dir.exists())
+
+        linked = subprocess.run(
+            [str(init_script), "--target", str(link_repo), "--install-skill", str(skills_dir)],
+            cwd=tmp, text=True, capture_output=True,
+        )
+        assert linked.returncode == 0, linked.stderr
+        skill_link = skills_dir / "stage-playbook"
+        assert skill_link.is_symlink() and skill_link.resolve() == (ROOT / "skills/stage-playbook").resolve()
+
+        linked2 = subprocess.run(
+            [str(init_script), "--target", str(link_repo), "--install-skill", str(skills_dir)],
+            cwd=tmp, text=True, capture_output=True,
+        )
+        assert linked2.returncode == 0 and "[skip] skill symlink already points to stage-playbook" in linked2.stdout, linked2.stdout
+
+        conflict_skills = tmp / "conflict-skills"
+        conflict_dest = conflict_skills / "stage-playbook"
+        conflict_dest.mkdir(parents=True)
+        sentinel = conflict_dest / "keep.txt"
+        sentinel.write_text("do-not-overwrite\n", encoding="utf-8")
+        untouched_repo = tmp / "untouched-repo"
+        untouched_repo.mkdir()
+        conflict_run = subprocess.run(
+            [str(init_script), "--target", str(untouched_repo), "--install-skill", str(conflict_skills)],
+            cwd=tmp, text=True, capture_output=True,
+        )
+        assert conflict_run.returncode == 1 and "already exists" in conflict_run.stderr, (
+            conflict_run.returncode, conflict_run.stderr
+        )
+        assert sentinel.read_text(encoding="utf-8") == "do-not-overwrite\n"
+        assert list(untouched_repo.iterdir()) == [], list(untouched_repo.iterdir())
+
+        other_target = tmp / "other-skill"
+        other_target.mkdir()
+        other_skills = tmp / "other-skills"
+        other_skills.mkdir()
+        other_link = other_skills / "stage-playbook"
+        other_link.symlink_to(other_target, target_is_directory=True)
+        conflict_link = subprocess.run(
+            [str(init_script), "--target", str(untouched_repo), "--install-skill", str(other_skills)],
+            cwd=tmp, text=True, capture_output=True,
+        )
+        assert conflict_link.returncode == 1 and "points elsewhere" in conflict_link.stderr, (
+            conflict_link.returncode, conflict_link.stderr
+        )
+        assert other_link.resolve() == other_target.resolve()
+
+        # 4. Invalid arguments return exit 2 with usage; missing target dir returns exit 1.
+        for bad_args in (
+            ["--unknown-flag"],
+            ["unexpected-positional"],
+            ["--target"],
+            ["--target", ""],
+            ["--verify-cmd", ""],
+            ["--record-root", ""],
+            ["--playbook-ref", ""],
+            ["--install-skill", ""],
+            ["--verify-cmd", "echo a\necho b"],
+        ):
+            bad = subprocess.run([str(init_script), *bad_args], cwd=tmp, text=True, capture_output=True)
+            assert bad.returncode == 2 and "usage:" in bad.stderr, (bad_args, bad.returncode, bad.stderr)
+
+        missing_target = subprocess.run([str(init_script), "--target", str(tmp / "no-such-dir")],
+                                        cwd=tmp, text=True, capture_output=True)
+        assert missing_target.returncode == 1 and "does not exist" in missing_target.stderr, (
+            missing_target.returncode, missing_target.stderr
+        )
+
+        # 5. Non-intrusive read-only self-check warns without blocking or mutating when pinned skills are absent.
+        unfetched_pb = tmp / "unfetched playbook"
+        (unfetched_pb / "scripts").mkdir(parents=True)
+        (unfetched_pb / "templates").mkdir(parents=True)
+        for rel in ("scripts/init-repo.sh", "scripts/fetch-skills.sh",
+                    "templates/AGENTS.snippet.md", "templates/verify-local.template.sh"):
+            dst = unfetched_pb / rel
+            copyfile(ROOT / rel, dst)
+            if rel.endswith(".sh"):
+                dst.chmod(dst.stat().st_mode | stat.S_IXUSR)
+        offline_repo = tmp / "offline-biz"
+        offline_repo.mkdir()
+        warn_run = subprocess.run([str(unfetched_pb / "scripts/init-repo.sh"), "--target", str(offline_repo)],
+                                  cwd=tmp, text=True, capture_output=True)
+        assert warn_run.returncode == 0, warn_run.stderr
+        assert "[warn] pinned upstream skills are not ready" in warn_run.stdout, warn_run.stdout
+        assert not (unfetched_pb / ".workflow-skills").exists()
+        assert (offline_repo / "AGENTS.md").is_file()
+
+    return "init-repo.sh: dry-run, spaced paths, idempotency, preservation, --install-skill conflict guard & exit-2 CLI checks passed"
+
+
 def positive_int(value):
     parsed = int(value)
     if parsed < 1:
@@ -1820,6 +2299,8 @@ def main(argv=None):
         check_fetch_skills_status_error,
         check_onboarding_skill_and_templates,
         check_cross_repo_external_flow,
+        check_status_markdown_format,
+        check_init_repo_script,
     ]
     if args.jobs == 1:
         messages = [task() for task in tasks]

@@ -106,10 +106,11 @@ printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_h
 - 按序号递增的独立记录文件（如 `001-diagnose-enter.json`、`002-diagnose-finish.json`），内含 `seq`、UTC 时间戳 `recorded_at`、`command`、`playbook`、`step`、`ok`、`exit_code`、输入请求（或解析失败时的 `raw_request`）及完整回执 `receipt`。
 - 追加写入的索引 `index.jsonl`，每条记录摘要当前阶段结果、`verdict`、`next`、`invalidate` 或 `error`。
 
-因采用顺序编号，回退重进同一阶段不会覆盖早期轮次的输入与回执。可随时执行只读汇总命令查看任务当前进度、触发的条件 Skill、回退/失败计数、耗时、交付元数据（`commit_sha`、`pr_url`）与待授权项，且不修改目录内容：
+因采用顺序编号，回退重进同一阶段不会覆盖早期轮次的输入与回执。可随时执行只读汇总命令查看任务当前进度、触发的条件 Skill、回退/失败计数、耗时、交付元数据（`commit_sha`、`pr_url`）与待授权项，且不修改目录内容；附加 `--format markdown`（默认 `json`，仅 `status` 支持 `--format`）可直接输出面向 PR 审稿同事的 30 秒信任摘要（含验收通过/总数、评审执行概览与待授权项，绝不包含 `--record-dir` 本机路径并自动转义表格 `|` 与换行符）：
 
 ```sh
 ./scripts/workflow_stage.rb status --record-dir .workflow-skills/<run-dir>
+./scripts/workflow_stage.rb status --record-dir .workflow-skills/<run-dir> --format markdown
 ```
 
 也可执行只读续跑输入组装命令 `next-input`，从留档事件中严格按连续序号还原当前有效 `artifacts`（自动跳过失败事件、按步骤作用域与 `invalidate` 清理失效产物、支持中间阶段起步留档，并拒绝空目录、损坏/乱序 JSON、缺失关键回执、外部符号链接逃逸及同一目录混写不同 `playbook`），输出包含 `playbook`、`status`、`command`、`step`、`required_artifacts`、`missing_artifacts`、`artifacts` 与 `risks` 的扁平 JSON，可直接通过管道送入下一步 `enter` / `finish`（终态 `done` / `halt` 时返回 `ok: true` 且 `command: null`）：

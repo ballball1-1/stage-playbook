@@ -12,7 +12,7 @@
 
 脚本按序串联 9 项确定性检查，打印每步耗时与总耗时（目标 < 60s），任一项失败立即非零退出并标明失败项：
 
-1. `sh-syntax`：`sh -n scripts/fetch-skills.sh`、`sh -n scripts/verify-local.sh` 与 `sh -n templates/verify-local.template.sh`
+1. `sh-syntax`：`sh -n scripts/fetch-skills.sh`、`sh -n scripts/init-repo.sh`、`sh -n scripts/verify-local.sh` 与 `sh -n templates/verify-local.template.sh`
 2. `validate-config`：`./scripts/workflow_stage.rb validate`
 3. `fetch-skills-check`：`./scripts/fetch-skills.sh --check`
 4. `validate-skills`：`./scripts/workflow_stage.rb validate-skills`
