@@ -13,15 +13,15 @@ Stage Playbook 是一套适配常见编码 Agent（Claude Code、Codex、Antigra
 
 前置依赖：Python 3.9+（仅用标准库，零第三方依赖，运行 CLI、本地验证与实验审计）与 Git（获取固定上游 Skill），无需安装 Ruby 或任何 pip 包。
 
-### 第 1 步：按固定版本 `v0.1.0` 获取 Stage Playbook 与上游 Skill
+### 第 1 步：按固定版本 `v0.2.0` 获取 Stage Playbook 与上游 Skill
 
 ```sh
-git clone --branch v0.1.0 https://github.com/ballball1-1/stage-playbook.git ~/stage-playbook
+git clone --branch v0.2.0 https://github.com/ballball1-1/stage-playbook.git ~/stage-playbook
 cd ~/stage-playbook && ./scripts/fetch-skills.sh
 export STAGE_PLAYBOOK_DIR=~/stage-playbook   # 建议写入 ~/.zshrc 或 ~/.bashrc
 ```
 
-团队统一按发布 tag（如 `v0.1.0`）锁定版本，确保全员使用一致的流程规则与上游 Skill；后续升级时在 `~/stage-playbook` 切到新 tag 再运行 `./scripts/fetch-skills.sh --check` 核验依赖（若上游固定提交有变更，补跑一次 `./scripts/fetch-skills.sh` 同步）。
+团队统一按发布 tag（如 `v0.2.0`）锁定版本，确保全员使用一致的流程规则与上游 Skill；后续升级时在 `~/stage-playbook` 切到新 tag 再运行 `./scripts/fetch-skills.sh --check` 核验依赖（若上游固定提交有变更，补跑一次 `./scripts/fetch-skills.sh` 同步）。
 
 ### 第 2 步：一条命令把 Stage Playbook 接入你的业务仓
 
