@@ -140,3 +140,16 @@
     - 在无 `.workflow-skills/` 的含空格临时目录中模拟 CI 离线步骤，`validate`（退出码 `0`）、`validate-skills`（预期缺失报错退出码 `1`）与 `audit.py` 离线审计全部通过；
     - 用临时副本适配 22 项行为/安全盲测套件（`O01`–`O16`）在无 Ruby `PATH` 下实跑 **22/22（100%）全通过**（零退化）。
 - 验证边界说明：本轮验证在 macOS `/bin/sh`、Python 3.9.6 与剔除 `ruby` 的纯净 `PATH` 环境下完成全量功能、历史实验复跑、离线无依赖模拟、22 项盲测与隐私扫描验证；Ubuntu Linux `ubuntu-latest` 实机与 GitHub Actions 远端 CI 需待授权推送分支并开 PR 后由远端工作流实测确认。
+
+## 零依赖本地五阶段可视化看板（`scripts/dashboard.py`）
+
+- 新增纯 Python 3.9+ 标准库只读可视化看板 [scripts/dashboard.py](scripts/dashboard.py)（权限 `0755`，零 Node/前端构建/第三方依赖，未修改 [scripts/workflow_stage.py](scripts/workflow_stage.py) 或历史实验快照 [inputs.json](workflow-experiment/results/inputs.json)）：
+  - **单一真相源**：直接导入并复用 `workflow_stage.py` 中的 `load_stage_records`、`replay_record_dir`、`build_status_summary`、`render_status_markdown`、`format_elapsed_seconds` 与 `summarize_acceptance_results` 驱动全部状态汇总、五阶段（及历史四阶段兼容）进度计算与 PR 30 秒审稿信任摘要生成。
+  - **CLI 与单页 UI**：支持可重复的 `--runs-dir DIR`（兼容多任务父目录与单任务留档目录；不传时默认扫描 `./.workflow-skills/runs`，缺失则友好展示空态）、`--host`（默认 `127.0.0.1`）、`--port`（默认 `8765`，支持 `--port 0` 自动选空闲端口并在标准输出打印实际 URL）、`--export-html PATH`（导出零外链 CDN 自包含静态 HTML 后退出）；非法参数返回退出码 `2`。内联单页 UI 提供顶部计数筛选、任务名/路线搜索、手动刷新与 5 秒自动轮询开关、五阶段进度条（区分已完成/进行中/曾回退/未开始/已阻塞）、展开详情面板（事件时间线、有效产物折叠预览、评审执行概览与一键复制 PR 30 秒审稿摘要），静默跳过非留档目录并将损坏 JSON 留档隔离为独立异常卡片。
+  - **只读与安全防线**：仅开放 `GET /`、`GET /api/runs`、`GET /api/runs/<id>`（其余方法返回 `405` 且附 `Allow: GET`）；详情接口仅查内存白名单 ID 映射杜绝路径穿越（返回 `404`）；前端全量通过 DOM `textContent` 构建节点（无 `innerHTML`），静态导出通过 `\u003c`/`\u003e`/`\u0026` 转义内嵌 JSON 杜绝 `</script>` 逃逸；全量响应与导出均剥离宿主绝对路径及 `reviews[].record` 本地路径。
+- **实测结果（Python 3.9.6、Git 2.54.0）**：
+  - 在 [scripts/check-workflow.py](scripts/check-workflow.py) 新增独立并行套件 `check_dashboard`，并将 `scripts/dashboard.py` 纳入静态零 Ruby 检查；真实启动 `dashboard.py --port 0` 实测 `GET /`、`GET /api/runs`、`GET /api/runs/<id>`（与 `workflow_stage.py status` JSON/Markdown 逐项对齐）、路径穿越 `../../etc/passwd` 与 `%2e%2e` 返回 `404`、`POST`/`PUT`/`DELETE` 返回 `405`、历史四阶段兼容、损坏 JSON 隔离、非留档目录跳过、`<script>` / `</script>` / HTML 特殊目录名 XSS 转义、零外链 CDN 与零宿主路径泄露、默认 `.workflow-skills/runs` 自动发现与空目录 `--export-html`。
+  - 使用 macOS 系统 JavaScriptCore（`jsc`）验证内联前端脚本语法通过（退出码 `0`）。
+  - 真实试点数据核验：对 `.workflow-skills/trusted-flow-trials` 4 条真实五阶段留档目录执行 `--export-html` 至临时文件并清理，生成 96.9 KB 自包含 HTML，核验全部 4 条任务（`done: 4`、`pending_auth: 4`，含 2 条真实回退轨迹）解析完整、零外链 URL 且零本机路径泄露。
+  - 标准环境 `./scripts/verify-local.sh` 9/9 全绿（总耗时 `10.79s`，84 个已跟踪文件隐私扫描零匹配）；在仓库外空工作目录叠加剔除 `ruby` 的纯净 `PATH`（显式核验 `command -v ruby` 退出码 `1`）实跑 `./scripts/verify-local.sh` 9/9 全绿（总耗时 `10.68s`）及 `dashboard.py --export-html` 空态导出通过。
+- 验证边界说明：本轮验证在 macOS `/bin/sh`、Python 3.9.6 与剔除 `ruby` 的纯净 `PATH` 下完成真实 HTTP 服务端/接口、静态 HTML 导出、JS 语法、安全边界与真实试点数据核验；真实桌面浏览器交互渲染与 GitHub Actions `ubuntu-latest` 远端 Linux CI 需待授权推送分支并开 PR 后进一步实测确认。

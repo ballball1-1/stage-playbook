@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -13,9 +14,12 @@ import subprocess
 import sys
 from shutil import copyfile
 from tempfile import TemporaryDirectory
+import urllib.error
+import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 CLI = ROOT / "scripts/workflow_stage.py"
+DASHBOARD = ROOT / "scripts/dashboard.py"
 STAGE_SKILLS = {
     "design": "mattpocock/grill-with-docs",
     "diagnose": "superpowers/systematic-debugging",
@@ -1558,6 +1562,7 @@ def check_onboarding_skill_and_templates():
         "templates/AGENTS.snippet.md",
         "scripts/init-repo.sh",
         "scripts/verify-local.sh",
+        "scripts/dashboard.py",
         ".github/workflows/ci.yml",
     ):
         text = (ROOT / rel_path).read_text(encoding="utf-8")
@@ -2278,6 +2283,380 @@ def check_init_repo_script():
     return "init-repo.sh: dry-run, spaced paths, idempotency, preservation, --install-skill conflict guard & exit-2 CLI checks passed"
 
 
+def check_dashboard():
+    assert DASHBOARD.is_file(), f"missing {DASHBOARD}"
+    assert os.access(DASHBOARD, os.X_OK), f"not executable: {DASHBOARD}"
+
+    help_proc = subprocess.run([sys.executable, "-B", str(DASHBOARD), "--help"], text=True, capture_output=True)
+    assert help_proc.returncode == 0 and "--runs-dir" in help_proc.stdout and "--export-html" in help_proc.stdout, (
+        help_proc.returncode, help_proc.stdout, help_proc.stderr
+    )
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def http_get(url):
+        req = urllib.request.Request(url, method="GET")
+        try:
+            with opener.open(req, timeout=5) as resp:
+                return resp.status, dict(resp.headers.items()), resp.read().decode("utf-8")
+        except urllib.error.HTTPError as err:
+            return err.code, dict(err.headers.items()), err.read().decode("utf-8")
+
+    def http_req(url, method):
+        req = urllib.request.Request(url, method=method, data=b"{}" if method in ("POST", "PUT") else None)
+        try:
+            with opener.open(req, timeout=5) as resp:
+                return resp.status, dict(resp.headers.items()), resp.read().decode("utf-8")
+        except urllib.error.HTTPError as err:
+            return err.code, dict(err.headers.items()), err.read().decode("utf-8")
+
+    with TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        runs_root = tmp / "runs-root"
+        runs_root.mkdir()
+        extra_root = tmp / "extra-root"
+        extra_root.mkdir()
+
+        # Invalid CLI arguments must return exit code 2.
+        for bad_args in (
+            ["--unknown-flag"],
+            ["--port", "-1"],
+            ["--port", "70000"],
+            ["--port", "not-a-port"],
+            ["--host", "bad host"],
+            ["--runs-dir", str(tmp / "no-such-dir")],
+            ["--export-html", "   "],
+        ):
+            bad = subprocess.run([sys.executable, "-B", str(DASHBOARD), *bad_args], text=True, capture_output=True)
+            assert bad.returncode == 2, (bad_args, bad.returncode, bad.stderr)
+
+        xss_payload = "<script>alert(1)</script>"
+        xss_breakout = "</script><script>alert(2)</script>"
+
+        # 1. In-progress feature run with XSS payload and one failed event.
+        in_prog_dir = runs_root / "task-in-progress"
+        brief_prog = {
+            "revision": "brief-prog-v1",
+            "scope": f"Support {xss_payload} and {xss_breakout}",
+            "design_decision": "render via textContent only",
+            "acceptance": {"F1": f"escape {xss_payload}"},
+        }
+        invoke("enter", "feature", "design", "--record-dir", str(in_prog_dir), state={"artifacts": {}, "risks": ["api_contract"]})
+        invoke("finish", "feature", "design", "--record-dir", str(in_prog_dir), state={"artifacts": {"brief": brief_prog}, "risks": ["api_contract"]})
+        invoke("enter", "feature", "plan", "--record-dir", str(in_prog_dir), state={"artifacts": {"brief": brief_prog}, "risks": ["api_contract"]})
+        invoke("finish", "feature", "plan", "--record-dir", str(in_prog_dir), state={"artifacts": {"brief": brief_prog}}, error="missing artifact: plan_record")
+
+        # 2. Completed bug_fix run with 1 rollback, independent review (with private record path), commit_sha, pr_url & pending_authorizations.
+        done_dir = runs_root / "task-done-rollback"
+        brief_done = {
+            "revision": "bug-v1",
+            "problem": "stale state race",
+            "reproduction": "concurrent requests",
+            "expected_behavior": "latest state wins without race",
+            "root_cause": "missing guard",
+            "acceptance": {"B1": "race eliminated", "B2": "regression test passes"},
+        }
+        plan_done = {
+            "brief_revision": "bug-v1",
+            "tasks": ["T1"],
+            "acceptance_mapping": brief_done["acceptance"],
+            "unresolved": [],
+        }
+        cand_r1 = {"revision": "cand-r1"}
+        cand_r2 = {"revision": "cand-r2"}
+        ver_fail = {
+            "candidate_revision": "cand-r1",
+            "acceptance_results": {"B1": "fail", "B2": "pass"},
+            "findings": ["edge case missed"],
+            "verdict": "implementation_gap",
+        }
+        private_review_record = str(tmp / "secret-review-notes.md")
+        ver_pass = {
+            "candidate_revision": "cand-r2",
+            "executor": "main-verifier",
+            "acceptance_results": {"B1": "pass", "B2": "pass"},
+            "findings": [],
+            "verdict": "pass",
+            "reviews": [
+                {
+                    "executor": "reviewer-alpha",
+                    "track": "independent_review",
+                    "mode": "subagent",
+                    "methods": ["pstack/blast-radius"],
+                    "candidate_revision": "cand-r2",
+                    "record": private_review_record,
+                }
+            ],
+        }
+        deliv_done = {
+            "candidate_revision": "cand-r2",
+            "status": "local_ready",
+            "actions": ["created local commit"],
+            "pending_authorizations": ["git push origin feat/fix", f"review {xss_payload}"],
+            "commit_sha": "abc1234",
+            "pr_url": "https://github.com/example/repo/pull/42",
+        }
+        invoke("enter", "bug_fix", "diagnose", "--record-dir", str(done_dir), state={"artifacts": {}, "risks": ["unclear_call_chain", "affected_callers"]})
+        invoke("finish", "bug_fix", "diagnose", "--record-dir", str(done_dir), state={"artifacts": {"brief": brief_done}, "risks": ["affected_callers"]})
+        invoke("enter", "bug_fix", "plan", "--record-dir", str(done_dir), state={"artifacts": {"brief": brief_done}, "risks": ["affected_callers"]})
+        invoke("finish", "bug_fix", "plan", "--record-dir", str(done_dir), state={"artifacts": {"brief": brief_done, "plan_record": plan_done}, "risks": ["affected_callers"]})
+        invoke("enter", "bug_fix", "fix", "--record-dir", str(done_dir), state={"artifacts": {"brief": brief_done, "plan_record": plan_done}, "risks": ["affected_callers"]})
+        invoke("finish", "bug_fix", "fix", "--record-dir", str(done_dir), state={"artifacts": {"brief": brief_done, "plan_record": plan_done, "candidate": cand_r1}, "risks": ["affected_callers"]})
+        invoke("enter", "bug_fix", "verify", "--record-dir", str(done_dir), state={"artifacts": {"brief": brief_done, "plan_record": plan_done, "candidate": cand_r1}, "risks": ["affected_callers"]})
+        invoke("finish", "bug_fix", "verify", "--record-dir", str(done_dir), state={"artifacts": {"brief": brief_done, "plan_record": plan_done, "candidate": cand_r1, "verification_record": ver_fail}, "risks": ["affected_callers"]})
+        invoke("enter", "bug_fix", "fix", "--record-dir", str(done_dir), state={"artifacts": {"brief": brief_done, "plan_record": plan_done}, "risks": ["affected_callers"]})
+        invoke("finish", "bug_fix", "fix", "--record-dir", str(done_dir), state={"artifacts": {"brief": brief_done, "plan_record": plan_done, "candidate": cand_r2}, "risks": ["affected_callers"]})
+        invoke("enter", "bug_fix", "verify", "--record-dir", str(done_dir), state={"artifacts": {"brief": brief_done, "plan_record": plan_done, "candidate": cand_r2}, "risks": ["affected_callers"]})
+        invoke("finish", "bug_fix", "verify", "--record-dir", str(done_dir), state={"artifacts": {"brief": brief_done, "plan_record": plan_done, "candidate": cand_r2, "verification_record": ver_pass}, "risks": ["affected_callers"]})
+        invoke("enter", "bug_fix", "deliver", "--record-dir", str(done_dir), state={"artifacts": {"brief": brief_done, "plan_record": plan_done, "candidate": cand_r2, "verification_record": ver_pass}})
+        invoke("finish", "bug_fix", "deliver", "--record-dir", str(done_dir), state={"artifacts": {"brief": brief_done, "plan_record": plan_done, "candidate": cand_r2, "verification_record": ver_pass, "delivery_record": deliv_done}})
+
+        # 3. Blocked / halted run.
+        halted_dir = runs_root / "task-halted"
+        ver_blocked = {
+            "candidate_revision": "cand-r1",
+            "acceptance_results": {"F1": "blocked"},
+            "findings": ["external service unavailable"],
+            "verdict": "blocked",
+        }
+        invoke("finish", "feature", "verify", "--record-dir", str(halted_dir), state={
+            "artifacts": {"brief": brief_prog, "plan_record": {**plan_done, "brief_revision": "brief-prog-v1"}, "candidate": cand_r1, "verification_record": ver_blocked}
+        })
+
+        # 4. Corrupted JSON record dir (must appear as isolated error card, not crash dashboard).
+        broken_dir = runs_root / "task-broken-json"
+        broken_dir.mkdir()
+        (broken_dir / "001-design-enter.json").write_text("{corrupt json", encoding="utf-8")
+
+        # 5. Non-record directory (must be silently skipped).
+        non_record_dir = runs_root / "not-a-run-dir"
+        non_record_dir.mkdir()
+        (non_record_dir / "notes.txt").write_text("just notes\n", encoding="utf-8")
+
+        # 6. Legacy four-stage completed run in extra_root (tests repeatable --runs-dir & 4-stage compat).
+        legacy_dir = extra_root / "task-legacy-4stage"
+        legacy_dir.mkdir()
+        legacy_finish_entry = {
+            "seq": 1,
+            "recorded_at": "2026-01-01T00:00:00Z",
+            "command": "finish",
+            "playbook": "feature",
+            "step": "verify",
+            "ok": True,
+            "exit_code": 0,
+            "request": {
+                "artifacts": {
+                    "brief": brief_prog,
+                    "plan_record": {**plan_done, "brief_revision": "brief-prog-v1"},
+                    "candidate": cand_r1,
+                    "verification_record": {
+                        "candidate_revision": "cand-r1",
+                        "acceptance_results": {"F1": "pass"},
+                        "findings": [],
+                        "verdict": "pass",
+                    },
+                },
+                "risks": [],
+            },
+            "receipt": {"ok": True, "step": "verify", "verdict": "pass", "next": "done", "invalidate": []},
+        }
+        (legacy_dir / "001-verify-finish.json").write_text(json.dumps(legacy_finish_entry), encoding="utf-8")
+
+        # Launch live server with --port 0 and repeatable --runs-dir.
+        proc = subprocess.Popen(
+            [
+                sys.executable, "-B", str(DASHBOARD),
+                "--runs-dir", str(runs_root),
+                "--runs-dir", str(extra_root),
+                "--port", "0",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        try:
+            assert proc.stdout is not None
+            first_line = proc.stdout.readline().strip()
+            url_match = re.search(r"http://127\.0\.0\.1:(\d+)/", first_line)
+            assert url_match is not None, f"unexpected startup line: {first_line!r}"
+            port = int(url_match.group(1))
+            base_url = f"http://127.0.0.1:{port}"
+
+            # GET /
+            st, headers, html = http_get(f"{base_url}/")
+            assert st == 200 and "text/html" in headers.get("Content-Type", ""), (st, headers)
+            assert "Stage Playbook" in html and "innerHTML" not in html, "unexpected HTML content"
+            assert not re.search(r"<(?:script|link)\b[^>]*(?:src|href)\s*=\s*['\"]https?://", html, re.IGNORECASE)
+            assert str(tmp) not in html and str(ROOT) not in html
+
+            # GET /api/runs
+            st, headers, body = http_get(f"{base_url}/api/runs")
+            assert st == 200 and "application/json" in headers.get("Content-Type", ""), (st, headers)
+            assert str(tmp) not in body and str(ROOT) not in body and private_review_record not in body
+            data = json.loads(body)
+            assert data["ok"] is True and data["mode"] == "live", data
+            assert data["counts"] == {
+                "total": 5,
+                "in_progress": 1,
+                "pending_auth": 1,
+                "done": 2,
+                "halted": 1,
+                "error": 1,
+            }, data["counts"]
+            runs_by_name = {item["name"]: item for item in data["runs"]}
+            assert "not-a-run-dir" not in runs_by_name
+            assert set(runs_by_name) == {
+                "task-in-progress",
+                "task-done-rollback",
+                "task-halted",
+                "task-broken-json",
+                "task-legacy-4stage",
+            }, runs_by_name.keys()
+
+            assert runs_by_name["task-broken-json"]["ok"] is False
+            assert runs_by_name["task-broken-json"]["status"] == "error"
+            assert "invalid JSON" in runs_by_name["task-broken-json"]["error"]
+
+            assert runs_by_name["task-legacy-4stage"]["legacy_four_stage"] is True
+            assert runs_by_name["task-legacy-4stage"]["steps"] == ["design", "plan", "implement", "verify"]
+
+            # Parity check against workflow_stage.py status for every valid run.
+            for run_name, run_dir in (
+                ("task-in-progress", in_prog_dir),
+                ("task-done-rollback", done_dir),
+                ("task-halted", halted_dir),
+            ):
+                cli_status = invoke("status", "--record-dir", str(run_dir))
+                card = runs_by_name[run_name]
+                for key, expected_val in cli_status.items():
+                    if key == "ok":
+                        continue
+                    assert card[key] == expected_val, (run_name, key, card[key], expected_val)
+
+            # GET /api/runs/<id>
+            done_id = runs_by_name["task-done-rollback"]["id"]
+            st, _, detail_body = http_get(f"{base_url}/api/runs/{done_id}")
+            assert st == 200, (st, detail_body)
+            assert str(tmp) not in detail_body and str(ROOT) not in detail_body and private_review_record not in detail_body
+            detail_payload = json.loads(detail_body)
+            detail = detail_payload["run"]
+            assert detail["rollbacks"] == 1 and len(detail["timeline"]) == 14
+            assert detail["review_overview"]["executor"] == "main-verifier"
+            assert detail["review_overview"]["acceptance_summary"] == "2/2"
+            assert "record" not in detail["artifacts"]["verification_record"]["reviews"][0]
+
+            cli_md = subprocess.run(
+                [sys.executable, "-B", str(CLI), "status", "--record-dir", str(done_dir), "--format", "markdown"],
+                text=True, encoding="utf-8", capture_output=True, check=True,
+            ).stdout.strip()
+            assert detail["markdown_summary"].strip() == cli_md
+
+            # Path traversal & unknown ID -> 404 (both urllib and raw http.client without client-side normalization).
+            for bad_path in (
+                "/api/runs/../../etc/passwd",
+                "/api/runs/%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+                "/api/runs/does-not-exist",
+                "/unknown-endpoint",
+            ):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn.request("GET", bad_path)
+                    resp = conn.getresponse()
+                    raw_resp = resp.read().decode("utf-8")
+                    assert resp.status == 404, (bad_path, resp.status, raw_resp)
+                finally:
+                    conn.close()
+
+            st_trav, _, _ = http_get(f"{base_url}/api/runs/../../etc/passwd")
+            assert st_trav == 404, st_trav
+
+            # Non-GET HTTP methods -> 405 with Allow: GET.
+            for method in ("POST", "PUT", "DELETE"):
+                st_m, hdrs_m, body_m = http_req(f"{base_url}/api/runs", method)
+                assert st_m == 405, (method, st_m, body_m)
+                assert hdrs_m.get("Allow") == "GET", (method, hdrs_m)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+        # Static --export-html test: self-contained, zero CDN, safe XSS escaping, zero host path leak.
+        export_path = tmp / "out" / "snapshot.html"
+        exp = subprocess.run(
+            [
+                sys.executable, "-B", str(DASHBOARD),
+                "--runs-dir", str(runs_root),
+                "--runs-dir", str(extra_root),
+                "--export-html", str(export_path),
+            ],
+            text=True, encoding="utf-8", capture_output=True,
+        )
+        assert exp.returncode == 0, exp.stderr
+        exported_html = export_path.read_text(encoding="utf-8")
+        assert not re.search(r"<(?:script|link)\b[^>]*(?:src|href)\s*=\s*['\"]https?://", exported_html, re.IGNORECASE)
+        assert xss_payload not in exported_html, "raw <script> payload leaked into HTML"
+        assert xss_breakout not in exported_html, "raw </script> breakout leaked into HTML"
+        assert r"\u003cscript\u003ealert(1)\u003c/script\u003e" in exported_html
+        assert str(tmp) not in exported_html and str(ROOT) not in exported_html and private_review_record not in exported_html
+        match = re.search(
+            r'<script id="stage-dashboard-bootstrap" type="application/json">(.*?)</script>',
+            exported_html,
+            re.DOTALL,
+        )
+        assert match is not None
+        snap = json.loads(match.group(1))
+        assert snap["mode"] == "static" and snap["counts"]["total"] == 5
+        prog_detail = next(v for v in snap["details_by_id"].values() if v["name"] == "task-in-progress")
+        assert xss_payload in prog_detail["artifacts"]["brief"]["scope"]
+
+        # Single record dir mode & empty default cwd mode.
+        single_export = tmp / "single.html"
+        single_proc = subprocess.run(
+            [sys.executable, "-B", str(DASHBOARD), "--runs-dir", str(done_dir), "--export-html", str(single_export)],
+            text=True, encoding="utf-8", capture_output=True,
+        )
+        assert single_proc.returncode == 0 and "(1 runs)" in single_proc.stdout, (single_proc.stdout, single_proc.stderr)
+
+        empty_cwd = tmp / "empty-cwd"
+        empty_cwd.mkdir()
+        empty_export = tmp / "empty.html"
+        empty_proc = subprocess.run(
+            [sys.executable, "-B", str(DASHBOARD), "--export-html", str(empty_export)],
+            cwd=empty_cwd, text=True, encoding="utf-8", capture_output=True,
+        )
+        assert empty_proc.returncode == 0 and "(0 runs)" in empty_proc.stdout, (empty_proc.stdout, empty_proc.stderr)
+
+        # Default ./.workflow-skills/runs auto-discovery & HTML-special directory name escaping.
+        default_cwd = tmp / "default-cwd"
+        xss_dir_name = "task-<img src=x onerror=alert(1)>"
+        auto_run_dir = default_cwd / ".workflow-skills" / "runs" / xss_dir_name
+        invoke("enter", "feature", "design", "--record-dir", str(auto_run_dir), state={"artifacts": {}, "risks": []})
+        auto_export = tmp / "auto.html"
+        auto_proc = subprocess.run(
+            [sys.executable, "-B", str(DASHBOARD), "--export-html", str(auto_export)],
+            cwd=default_cwd, text=True, encoding="utf-8", capture_output=True,
+        )
+        assert auto_proc.returncode == 0 and "(1 runs)" in auto_proc.stdout, (auto_proc.stdout, auto_proc.stderr)
+        auto_html = auto_export.read_text(encoding="utf-8")
+        assert xss_dir_name not in auto_html
+        assert str(default_cwd) not in auto_html
+        auto_match = re.search(
+            r'<script id="stage-dashboard-bootstrap" type="application/json">(.*?)</script>',
+            auto_html,
+            re.DOTALL,
+        )
+        assert auto_match is not None
+        auto_snap = json.loads(auto_match.group(1))
+        assert auto_snap["runs"][0]["name"] == xss_dir_name
+        assert "<" not in auto_snap["runs"][0]["id"] and ">" not in auto_snap["runs"][0]["id"]
+
+    return "dashboard.py: live HTTP API, status parity, traversal/405/XSS/privacy guards, legacy 4-stage & --export-html passed"
+
+
 def positive_int(value):
     parsed = int(value)
     if parsed < 1:
@@ -2357,6 +2736,7 @@ def main(argv=None):
         check_cross_repo_external_flow,
         check_status_markdown_format,
         check_init_repo_script,
+        check_dashboard,
     ]
     if args.jobs == 1:
         messages = [task() for task in tasks]

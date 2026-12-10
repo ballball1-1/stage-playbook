@@ -41,10 +41,17 @@ $STAGE_PLAYBOOK_DIR/scripts/init-repo.sh \
 - **缺陷修复（先复现定位再回归测试）**：「用 `stage-playbook` 走 `bug_fix` 流程排查并修复筛选竞态问题，先给最小复现与根因再写回归测试，验证全绿后本地提交。」
 - **高风险变更或整理 PR（按需叠加标签）**：「用 `stage-playbook` 走 `feature` 流程重构鉴权中间件，开启 `multi_perspective_consensus`、`security_sensitive` 和 `pr_review_prep`，完成后停在 `local_ready` 等我审阅再决定是否推送开 PR。」
 
-任务跑完后，可在业务仓根目录生成可直接贴入 PR 正文的 30 秒审稿信任摘要（不含本机路径）：
+任务跑完后，可在业务仓根目录生成可直接贴入 PR 正文的 30 秒审稿信任摘要（不含本机路径），或直接启动零依赖本地五阶段可视化看板查看全部任务的进度、回退轨迹与待授权项：
 
 ```sh
+# 输出单任务 PR 30 秒审稿信任摘要
 $STAGE_PLAYBOOK_DIR/scripts/workflow_stage.py status --record-dir .workflow-skills/runs/<task-slug> --format markdown
+
+# 启动本地只读五阶段可视化看板（默认监听 127.0.0.1:8765，默认扫描 ./.workflow-skills/runs）
+$STAGE_PLAYBOOK_DIR/scripts/dashboard.py
+# 指定多个留档目录，或导出零外链离线单文件 HTML 快照
+$STAGE_PLAYBOOK_DIR/scripts/dashboard.py --runs-dir .workflow-skills/runs --port 0
+$STAGE_PLAYBOOK_DIR/scripts/dashboard.py --runs-dir .workflow-skills/runs --export-html /tmp/stage-dashboard.html
 ```
 
 ## 高频风险标签速查
@@ -183,7 +190,7 @@ python3 -B scripts/check-workflow.py
 - [workflow-stage-config.json](workflow-stage-config.json) · 两条路线、共用阶段和 Skill 绑定
 - [workflow-execution.md](workflow-execution.md) · CLI 输入、交接与回退协议
 - [examples/](examples/) · 两条路线的起步输入
-- [scripts/](scripts/) · 阶段 CLI（[workflow_stage.py](scripts/workflow_stage.py)）、业务仓一键接入（[init-repo.sh](scripts/init-repo.sh)）、依赖获取（[fetch-skills.sh](scripts/fetch-skills.sh)）和本地验证（[verify-local.sh](scripts/verify-local.sh) / [check-workflow.py](scripts/check-workflow.py)）
+- [scripts/](scripts/) · 阶段 CLI（[workflow_stage.py](scripts/workflow_stage.py)）、本地五阶段可视化看板（[dashboard.py](scripts/dashboard.py)）、业务仓一键接入（[init-repo.sh](scripts/init-repo.sh)）、依赖获取（[fetch-skills.sh](scripts/fetch-skills.sh)）和本地验证（[verify-local.sh](scripts/verify-local.sh) / [check-workflow.py](scripts/check-workflow.py)）
 - [workflow-experiment/](workflow-experiment/) · 合成输入、提示词、测试、公开证据和 HTML 报告
 - [VERIFICATION.md](VERIFICATION.md) · 发布包验证记录
 
