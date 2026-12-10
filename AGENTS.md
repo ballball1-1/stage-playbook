@@ -29,7 +29,7 @@
 - 读取仓库代码、日志与文档，执行只读调查和回归复现
 - 编辑受版本控制的脚本、配置、测试与文档
 - 运行 `./scripts/verify-local.sh` 及各单项测试脚本
-- 按五阶段流程（`design/diagnose → plan → implement/fix → verify → deliver`）调用 `./scripts/workflow_stage.py`，并将阶段快照、回执与计时落盘到 `.workflow-skills/`
+- 按五阶段流程（`design/diagnose → plan → implement/fix → verify → deliver`）调用 `./scripts/workflow_stage.py`，并将阶段快照、回执与计时落盘到 `.workflow-skills/`；可随时用只读看板 `./scripts/dashboard.py` 预览或导出 `.workflow-skills/` 下的留档进度（不写入受跟踪文件）
 - 在通过 `./scripts/verify-local.sh` 全绿后，按独立任务在本地分支创建聚焦提交（`git add` / `git commit`）
 
 ### 不可逆操作（硬性门禁，必须获得人类显式授权）

@@ -17,12 +17,12 @@ CONFIG_DIR = CONFIG_PATH.parent
 TERMINALS = ("done", "halt")
 STATUS_FORMATS = ("json", "markdown")
 COMMAND_ALLOWED_OPTIONS = {
-    "validate": frozenset(),
-    "validate-skills": frozenset(),
+    "validate": frozenset({"user_config", "no_user_config"}),
+    "validate-skills": frozenset({"user_config", "no_user_config"}),
     "status": frozenset({"record_dir", "format"}),
     "next-input": frozenset({"record_dir", "base_dir", "candidate_files", "candidate_manifest"}),
     "candidate-manifest": frozenset({"base_dir"}),
-    "enter": frozenset({"record_dir", "verify_candidate", "base_dir"}),
+    "enter": frozenset({"record_dir", "verify_candidate", "base_dir", "user_config", "no_user_config"}),
     "finish": frozenset({"record_dir", "verify_candidate", "base_dir"}),
 }
 VALUE_OPTIONS = {
@@ -31,15 +31,29 @@ VALUE_OPTIONS = {
     "--candidate-file": ("candidate_files", "a file path", True),
     "--candidate-manifest": ("candidate_manifest", "a path or '-'", False),
     "--format": ("format", "json or markdown", False),
+    "--user-config": ("user_config", "a file path", False),
 }
 USAGE = (
-    "usage: workflow_stage.py validate | validate-skills | "
+    "usage: workflow_stage.py validate [--user-config PATH | --no-user-config] | "
+    "validate-skills [--user-config PATH | --no-user-config] | "
     "status --record-dir DIR [--format json|markdown] | "
     "next-input --record-dir DIR [--candidate-manifest PATH|- | [--base-dir DIR] --candidate-file FILE...] | "
     "candidate-manifest [--base-dir DIR] FILE... | "
-    "enter PLAYBOOK STEP [--record-dir DIR] [--verify-candidate] [--base-dir DIR] | "
+    "enter PLAYBOOK STEP [--record-dir DIR] [--verify-candidate] [--base-dir DIR] [--user-config PATH | --no-user-config] | "
     "finish PLAYBOOK STEP [--record-dir DIR] [--verify-candidate] [--base-dir DIR]"
 )
+
+USER_CONFIG_ENV = "STAGE_PLAYBOOK_USER_CONFIG"
+DEFAULT_USER_CONFIG_NAME = "~/.stage-playbook.json"
+USER_CONFIG_ALLOWED_KEYS = frozenset({"version", "skill_bindings", "adapter_rules", "stage_overrides"})
+USER_CONFIG_INVARIANT_KEYS = frozenset({"playbooks", "stages", "on_verify", "steps", "required_fields", "brief_fields"})
+STAGE_OVERRIDE_ALLOWED_KEYS = frozenset({"mode", "replace_all", "tracks", "track_runners"})
+STAGE_OVERRIDE_INVARIANT_KEYS = frozenset({"inputs", "output", "required_fields", "outcomes", "owner", "merge", "exit"})
+OVERRIDE_MODES = frozenset({"replace", "append"})
+SINGLE_AUTHOR_STAGES = frozenset({"implement", "fix", "deliver"})
+INTERACTION_MODES = frozenset({"readonly_parallel", "lead_interactive", "single_author"})
+RUNNER_ALLOWED_KEYS = frozenset({"engine", "model", "effort"})
+TRACK_SOURCE_VALUES = frozenset({"base", "user_override"})
 
 TRIGGER_RE = re.compile(r"\A[a-z][a-z0-9_]*\Z")
 SKILL_REF_RE = re.compile(r"\A[a-z0-9-]+/[a-z0-9-]+\Z")
@@ -112,7 +126,69 @@ def check_binding(path, reference):
     )
 
 
-def validate_config(config):
+def validate_runner(runner, label):
+    check(isinstance(runner, dict), f"{label}: runner must be an object")
+    unknown = sorted(set(runner) - RUNNER_ALLOWED_KEYS)
+    check(not unknown, f"{label}: unsupported runner fields: {', '.join(unknown)}")
+    engine = runner.get("engine")
+    check(
+        isinstance(engine, str) and engine.strip() != "" and CTRL_CHAR_RE.search(engine) is None,
+        f"{label}: runner.engine must be a nonempty string",
+    )
+    cleaned = {"engine": engine.strip()}
+    for key in ("model", "effort"):
+        if key in runner:
+            val = runner[key]
+            check(
+                isinstance(val, str) and val.strip() != "" and CTRL_CHAR_RE.search(val) is None,
+                f"{label}: runner.{key} must be a nonempty string",
+            )
+            cleaned[key] = val.strip()
+    return cleaned
+
+
+def validate_interaction_mode(mode, label):
+    check(
+        isinstance(mode, str) and mode in INTERACTION_MODES,
+        f"{label}: invalid interaction_mode: {mode!r}",
+    )
+    return mode
+
+
+def validate_track_extensions(track, label):
+    if "runner" in track:
+        validate_runner(track["runner"], label)
+    if "interaction_mode" in track:
+        validate_interaction_mode(track["interaction_mode"], label)
+    if "source" in track:
+        check(
+            isinstance(track["source"], str) and track["source"] in TRACK_SOURCE_VALUES,
+            f"{label}: invalid track source",
+        )
+    if "resources" in track:
+        resources = track["resources"]
+        check(
+            isinstance(resources, list)
+            and all(isinstance(r, str) and r.strip() != "" and PATH_BAD_CHAR_RE.search(r) is None for r in resources),
+            f"{label}: resources must be an array of nonempty paths",
+        )
+    if "platform_resources" in track:
+        pr = track["platform_resources"]
+        check(
+            isinstance(pr, dict)
+            and all(
+                isinstance(k, str)
+                and k.strip() != ""
+                and isinstance(v, str)
+                and v.strip() != ""
+                and PATH_BAD_CHAR_RE.search(v) is None
+                for k, v in pr.items()
+            ),
+            f"{label}: platform_resources must be an object of nonempty strings",
+        )
+
+
+def validate_config(config, *, allow_unused_base=False, base_binding_keys=None, base_adapter_namespaces=None):
     check(isinstance(config, dict), "config must be an object")
     version = fetch(config, "version")
     check(is_int(version) and version == 1, "unsupported config version")
@@ -125,8 +201,13 @@ def validate_config(config):
             f"{name}: tracks must be an array of objects",
         )
         ids = [fetch(track, "id") for track in tracks]
+        check(
+            all(isinstance(tid, str) and tid.strip() != "" for tid in ids),
+            f"{name}: track id must be a nonempty string",
+        )
         check(len(set(ids)) == len(ids), f"{name}: duplicate track ID")
         for track in tracks:
+            validate_track_extensions(track, f"{name}/{track['id']}")
             for spec in skill_specs(track):
                 condition = fetch(spec, "when")
                 check(
@@ -149,7 +230,8 @@ def validate_config(config):
     ]
     configured_skills = {fetch(spec, "skill") for spec in specs}
     for reference, binding_path in bindings.items():
-        check(reference in configured_skills, f"binding for unconfigured Skill: {reference}")
+        if not (allow_unused_base and base_binding_keys is not None and reference in base_binding_keys):
+            check(reference in configured_skills, f"binding for unconfigured Skill: {reference}")
         check_binding(binding_path, reference)
 
     if "adapter_rules" in config:
@@ -157,10 +239,15 @@ def validate_config(config):
         check(isinstance(adapter_rules, dict), "adapter_rules must be an object")
         namespaces = {skill.split("/", 1)[0] for skill in configured_skills}
         for namespace, rules in adapter_rules.items():
-            check(
-                isinstance(namespace, str) and namespace in namespaces,
-                f"adapter_rules for unconfigured Skill namespace: {namespace}",
-            )
+            if not (
+                allow_unused_base
+                and base_adapter_namespaces is not None
+                and namespace in base_adapter_namespaces
+            ):
+                check(
+                    isinstance(namespace, str) and namespace in namespaces,
+                    f"adapter_rules for unconfigured Skill namespace: {namespace}",
+                )
             check(
                 isinstance(rules, list)
                 and len(rules) > 0
@@ -204,8 +291,9 @@ def validate_config(config):
                         used_triggers.append(cond)
         missing_triggers = [cond for cond in used_triggers if cond not in triggers]
         check(not missing_triggers, f"{name}: missing triggers: {', '.join(missing_triggers)}")
-        unknown_triggers = [cond for cond in triggers if cond not in used_triggers]
-        check(not unknown_triggers, f"{name}: unused triggers: {', '.join(unknown_triggers)}")
+        if not allow_unused_base:
+            unknown_triggers = [cond for cond in triggers if cond not in used_triggers]
+            check(not unknown_triggers, f"{name}: unused triggers: {', '.join(unknown_triggers)}")
         for condition, labels in triggers.items():
             check(
                 isinstance(labels, list)
@@ -257,6 +345,224 @@ def validate_config(config):
                 target in steps[:verify_index],
                 f"{name}/{outcome}: invalid rollback target {target}",
             )
+
+
+def resolve_user_config_path(options):
+    check(
+        not (options.get("user_config") and options.get("no_user_config")),
+        "--user-config and --no-user-config cannot be combined",
+    )
+    if options.get("no_user_config"):
+        return None
+    if "user_config" in options:
+        raw_path = options["user_config"]
+        expanded = os.path.expanduser(raw_path)
+        check(
+            "\x00" not in raw_path and os.path.isfile(expanded) and os.access(expanded, os.R_OK),
+            f"unreadable user config: {raw_path}",
+        )
+        return expanded
+
+    env_path = os.environ.get(USER_CONFIG_ENV)
+    if isinstance(env_path, str) and env_path.strip() != "":
+        raw_env = env_path.strip()
+        expanded = os.path.expanduser(raw_env)
+        check(
+            "\x00" not in raw_env and os.path.isfile(expanded) and os.access(expanded, os.R_OK),
+            f"unreadable user config: {raw_env}",
+        )
+        return expanded
+
+    default_path = os.path.expanduser(DEFAULT_USER_CONFIG_NAME)
+    if os.path.exists(default_path):
+        check(
+            os.path.isfile(default_path) and os.access(default_path, os.R_OK),
+            f"unreadable user config: {DEFAULT_USER_CONFIG_NAME}",
+        )
+        return default_path
+    return None
+
+
+def merge_user_config(base_config, user_config):
+    check(isinstance(user_config, dict), "user config must be an object")
+    for key in sorted(user_config):
+        if key in USER_CONFIG_INVARIANT_KEYS:
+            raise StageError(f"user config cannot override core invariant field: {key}")
+        check(key in USER_CONFIG_ALLOWED_KEYS, f"user config: unsupported top-level key: {key}")
+
+    version = fetch(user_config, "version")
+    check(is_int(version) and version == 1, "user config: unsupported version")
+
+    merged = copy.deepcopy(base_config)
+    base_binding_keys = set(fetch_default(base_config, "skill_bindings", {}).keys())
+    base_adapter_namespaces = set(fetch_default(base_config, "adapter_rules", {}).keys())
+
+    # Tag all base tracks with source="base" so enter can report track provenance cleanly.
+    for stage in merged["stages"].values():
+        for track in stage["tracks"]:
+            track["source"] = "base"
+
+    if "skill_bindings" in user_config:
+        user_bindings = user_config["skill_bindings"]
+        check(isinstance(user_bindings, dict), "user config: skill_bindings must be an object")
+        merged_bindings = merged.setdefault("skill_bindings", {})
+        for ref, binding_path in user_bindings.items():
+            check(
+                isinstance(ref, str) and SKILL_REF_RE.match(ref) is not None,
+                f"user config: invalid skill reference: {ref}",
+            )
+            check_binding(binding_path, ref)
+            merged_bindings[ref] = binding_path
+
+    if "adapter_rules" in user_config:
+        user_rules = user_config["adapter_rules"]
+        check(isinstance(user_rules, dict), "user config: adapter_rules must be an object")
+        merged_rules = merged.setdefault("adapter_rules", {})
+        for namespace, rules in user_rules.items():
+            check(
+                isinstance(namespace, str) and namespace.strip() != "",
+                "user config: adapter_rules namespace must be a nonempty string",
+            )
+            check(
+                isinstance(rules, list)
+                and len(rules) > 0
+                and all(isinstance(r, str) and r.strip() != "" for r in rules),
+                f"user config/adapter_rules/{namespace}: expected a nonempty array of strings",
+            )
+            existing = list(merged_rules.get(namespace, []))
+            for rule in rules:
+                if rule not in existing:
+                    existing.append(rule)
+            merged_rules[namespace] = existing
+
+    if "stage_overrides" in user_config:
+        overrides = user_config["stage_overrides"]
+        check(isinstance(overrides, dict), "user config: stage_overrides must be an object")
+        stages = merged["stages"]
+        for stage_name, override in overrides.items():
+            check(stage_name in stages, f"user config: unknown stage: {stage_name}")
+            check(isinstance(override, dict), f"user config/{stage_name}: override must be an object")
+            for key in sorted(override):
+                if key in STAGE_OVERRIDE_INVARIANT_KEYS:
+                    raise StageError(
+                        f"user config/{stage_name}: cannot override core stage invariant field: {key}"
+                    )
+                check(
+                    key in STAGE_OVERRIDE_ALLOWED_KEYS,
+                    f"user config/{stage_name}: unsupported override key: {key}",
+                )
+            has_mode = "mode" in override
+            has_track_runners = "track_runners" in override
+            check(
+                has_mode or has_track_runners,
+                f"user config/{stage_name}: override must specify mode or track_runners",
+            )
+            if not has_mode:
+                check(
+                    "tracks" not in override and "replace_all" not in override,
+                    f"user config/{stage_name}: tracks and replace_all require mode",
+                )
+
+            current_tracks = list(stages[stage_name]["tracks"])
+            if has_mode:
+                mode = override["mode"]
+                check(
+                    isinstance(mode, str) and mode in OVERRIDE_MODES,
+                    f"user config/{stage_name}: mode must be replace or append",
+                )
+                replace_all = override.get("replace_all", False)
+                if "replace_all" in override:
+                    check(
+                        mode == "replace",
+                        f"user config/{stage_name}: replace_all is only valid when mode is replace",
+                    )
+                    check(
+                        isinstance(replace_all, bool),
+                        f"user config/{stage_name}: replace_all must be boolean",
+                    )
+                raw_tracks = override.get("tracks")
+                check(
+                    isinstance(raw_tracks, list)
+                    and len(raw_tracks) > 0
+                    and all(isinstance(item, dict) for item in raw_tracks),
+                    f"user config/{stage_name}: tracks must be a nonempty array of objects",
+                )
+                user_tracks = []
+                for item in raw_tracks:
+                    cloned = copy.deepcopy(item)
+                    if "runner" in cloned:
+                        cloned["runner"] = validate_runner(cloned["runner"], f"user config/{stage_name}")
+                    if "interaction_mode" in cloned:
+                        cloned["interaction_mode"] = validate_interaction_mode(
+                            cloned["interaction_mode"], f"user config/{stage_name}"
+                        )
+                    cloned["source"] = "user_override"
+                    user_tracks.append(cloned)
+
+                if mode == "replace":
+                    if replace_all:
+                        current_tracks = user_tracks
+                    else:
+                        preserved = [t for t in current_tracks if t.get("when") != "always"]
+                        current_tracks = [*user_tracks, *preserved]
+                else:
+                    current_tracks = [*current_tracks, *user_tracks]
+
+            if has_track_runners:
+                track_runners = override["track_runners"]
+                check(
+                    isinstance(track_runners, dict) and len(track_runners) > 0,
+                    f"user config/{stage_name}: track_runners must be a nonempty object",
+                )
+                tracks_by_id = {t.get("id"): t for t in current_tracks if isinstance(t.get("id"), str)}
+                for track_id, runner_cfg in track_runners.items():
+                    check(
+                        track_id in tracks_by_id,
+                        f"user config/{stage_name}: track_runners references unknown track id: {track_id}",
+                    )
+                    tracks_by_id[track_id]["runner"] = validate_runner(
+                        runner_cfg, f"user config/{stage_name}/{track_id}"
+                    )
+                    tracks_by_id[track_id]["source"] = "user_override"
+
+            # Core invariants on merged stage tracks.
+            check(
+                any(t.get("when") == "always" for t in current_tracks),
+                f"user config/{stage_name}: stage must keep at least one always track",
+            )
+            if stage_name in SINGLE_AUTHOR_STAGES:
+                check(
+                    len(current_tracks) == 1,
+                    f"user config/{stage_name}: single-author write stage cannot declare multiple tracks",
+                )
+            lead_interactive_count = sum(
+                1 for t in current_tracks if t.get("interaction_mode") == "lead_interactive"
+            )
+            check(
+                lead_interactive_count <= 1,
+                f"user config/{stage_name}: multiple lead_interactive tracks are forbidden",
+            )
+            stages[stage_name]["tracks"] = current_tracks
+
+    # Validate merged config against full structural schema while permitting leftover base bindings/triggers.
+    validate_config(
+        merged,
+        allow_unused_base=True,
+        base_binding_keys=base_binding_keys,
+        base_adapter_namespaces=base_adapter_namespaces,
+    )
+    return merged
+
+
+def load_effective_config(options):
+    base_config = parse_json(CONFIG_PATH.read_text(encoding="utf-8"))
+    validate_config(base_config)
+    user_config_path = resolve_user_config_path(options)
+    if user_config_path is None:
+        return base_config, False
+    user_config = parse_json(Path(user_config_path).read_text(encoding="utf-8"))
+    merged = merge_user_config(base_config, user_config)
+    return merged, True
 
 
 def artifact(artifacts, name, fields):
@@ -314,6 +620,8 @@ def parse_args(argv):
             stop_options = True
         elif arg == "--verify-candidate":
             options["verify_candidate"] = True
+        elif arg == "--no-user-config":
+            options["no_user_config"] = True
         else:
             if "=" in arg:
                 flag, value = arg.split("=", 1)
@@ -1387,12 +1695,16 @@ def execute(config, command, name, step, request, options=None):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
-        config = parse_json(CONFIG_PATH.read_text(encoding="utf-8"))
-        validate_config(config)
         positional, options = parse_args(argv)
         command = positional[0] if positional else None
         allowed = COMMAND_ALLOWED_OPTIONS.get(command)
         check(allowed is not None and set(options).issubset(allowed), USAGE)
+        if command in ("validate", "validate-skills", "enter"):
+            config, user_config_active = load_effective_config(options)
+        else:
+            config = parse_json(CONFIG_PATH.read_text(encoding="utf-8"))
+            validate_config(config)
+            user_config_active = False
         output_text = None
         result = None
 
@@ -1415,6 +1727,21 @@ def main(argv=None):
                         seen.add(ref)
                         unique_specs.append(spec)
             calls = resolve_calls(unique_specs, fetch_default(config, "skill_bindings", {}))
+            if user_config_active:
+                resolved_by_skill = {
+                    fetch(call, "skill"): fetch(fetch(call, "invocation"), "resource_dir")
+                    for call in calls
+                }
+                for track in tracks:
+                    if track.get("source") != "user_override":
+                        continue
+                    res_dir = resolved_by_skill.get(track.get("skill"))
+                    for rel_res in track.get("resources", []):
+                        full_res = os.path.abspath(os.path.join(res_dir, rel_res))
+                        check(
+                            os.path.isfile(full_res) and os.access(full_res, os.R_OK),
+                            f"unreadable resource for {track['skill']}: {rel_res}",
+                        )
             result = {
                 "skills": {
                     fetch(call, "skill"): fetch(fetch(call, "invocation"), "path")

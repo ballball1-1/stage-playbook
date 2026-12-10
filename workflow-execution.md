@@ -113,6 +113,41 @@ printf '%s\n' '{"artifacts":{},"risks":["unclear_call_chain","unclear_decision_h
 ./scripts/workflow_stage.py status --record-dir .workflow-skills/<run-dir> --format markdown
 ```
 
+### 本地五阶段可视化看板（`dashboard.py`）
+
+如需直观浏览一个或多个留档目录中全部任务的五阶段进度、回退历史、条件 Skill、评审概览与待授权项，可直接运行零依赖 Python 3 标准库看板脚本 [scripts/dashboard.py](scripts/dashboard.py)。该脚本直接复用 [scripts/workflow_stage.py](scripts/workflow_stage.py) 的只读重放与渲染逻辑作为单一真相源，不引入任何 Node、前端构建或第三方依赖，且内联全部 HTML/CSS/JS（零外链 CDN，离线 100% 可用）：
+
+```sh
+# 在业务仓根目录默认扫描 ./.workflow-skills/runs 并绑定 127.0.0.1:8765
+./scripts/dashboard.py
+
+# 显式指定一个或多个留档父目录 / 单任务目录，--port 0 自动选择空闲端口
+./scripts/dashboard.py --runs-dir .workflow-skills/runs --port 0
+
+# 导出自包含单文件 HTML 快照后直接退出（适合离线分享或手机预览）
+./scripts/dashboard.py --runs-dir .workflow-skills/runs --export-html /tmp/stage-dashboard.html
+```
+
+- **命令行参数**：支持可重复的 `--runs-dir DIR`（同时兼容包含多个子任务的父目录与单任务留档目录；不传时默认扫描当前目录的 `.workflow-skills/runs`，不存在时友好展示空态说明）、`--host HOST`（默认严格绑定 `127.0.0.1`）、`--port PORT`（默认 `8765`，`0` 为自动选端口并在标准输出打印实际 URL）与 `--export-html PATH`；`-h`/`--help` 输出帮助，非法参数返回退出码 `2`。
+- **界面与容错**：顶部提供总任务数、进行中、待授权、已完成、已阻塞（及异常留档）统计筛选与搜索，支持手动刷新与 5 秒自动轮询开关；每张卡片以五阶段进度条直观标出已完成、当前进行中、曾回退、未开始与已阻塞状态（兼容历史四阶段），点击可展开阶段事件时间线、折叠预览有效产物与评审概览，并一键复制与 `status --format markdown` 一致的 PR 30 秒审稿信任摘要。扫描目录中的非留档子目录会被静默跳过，损坏 JSON 目录以独立异常卡片隔离展示。
+- **只读与安全边界**：HTTP 服务严格仅开放 `GET /`、`GET /api/runs` 与 `GET /api/runs/<id>`，其他 HTTP 方法返回 `405`；详情接口仅按内存扫描白名单 ID 查找，杜绝路径穿越（返回 `404`）；前端全量通过 DOM `textContent` 渲染且静态导出对 `<`/`>` 等字符做 `\u003c` 级 JSON 转义，杜绝 XSS；响应与导出均不暴露宿主文件系统绝对路径及 `reviews[].record` 本地路径。当 `enter` 回执携带用户覆盖的 `runner` / `source` 时，详情时间线会自动以安全只读标签展示每路引擎/模型/强度与来源（`status --format markdown` 保持原有紧凑表格结构不变）。
+
+### 用户本地覆盖配置与 `runner` 透出（Phase 1）
+
+在不修改仓库共享 [workflow-stage-config.json](workflow-stage-config.json) 的前提下，开发者可通过本机用户配置文件自定义个人额外 `skill_bindings`、阶段分工覆写/追加与每路 `runner: {"engine", "model"?, "effort"?}`（详细设计与多路交互防打架协议见 [docs/configurable-stage-runner-design.md](docs/configurable-stage-runner-design.md)）：
+
+- **加载优先级（D1）**：`--user-config PATH`（支持 `=` 形式） > `$STAGE_PLAYBOOK_USER_CONFIG` > `~/.stage-playbook.json`；传入 `--no-user-config` 可显式关闭用户覆盖（两者互斥；`scripts/verify-local.sh`、`scripts/check-workflow.py` 与 `workflow-experiment/audit.py` 自动隔离本机配置，确保 CI 与历史审计确定性）。未命中任何用户配置时，CLI 全部输出与错误契约与基线逐字节一致。
+- **覆盖语义（D2）**：`stage_overrides.<stage>` 支持 `mode: "replace"`（默认仅替换 `when: "always"` 的默认分工、保留命中风险标签的团队条件护栏；仅显式 `"replace_all": true` 时全替换）、`mode: "append"`（追加额外分工）与 `track_runners`（仅给既有 `track.id` 绑定 `runner`）；`adapter_rules` 仅允许按命名空间追加，不可删减团队基线规则。
+- **核心不变量守卫**：严禁修改 `playbooks`、`steps`、`inputs`/`output`、`required_fields`、`brief_fields`、`on_verify` 与 `deliver` 准入门禁；写阶段（`implement`、`fix`、`deliver`）强制单作者（仅允许 1 条 track）；同一阶段禁止并存多条 `interaction_mode: "lead_interactive"`；每阶段须至少保留 1 条 `when: "always"` 分工。
+- **CLI 联检与透出**：`validate`、`validate-skills`（同时校验用户覆盖分工声明的 `resources` 可读性）与 `enter` 均支持 `--user-config PATH | --no-user-config`。启用用户覆盖时，`enter` 回执的 `tracks[]` 自动透出 `source`（`"base"` / `"user_override"`）、`runner`（如有）与 `interaction_mode`（如有），并按实际选中上游命名空间自动聚合透出 `adapter_rules`：
+
+```sh
+./scripts/workflow_stage.py validate --user-config ~/.stage-playbook.json
+./scripts/workflow_stage.py validate-skills --user-config ~/.stage-playbook.json
+printf '%s\n' '{"artifacts":{},"risks":[]}' |
+  ./scripts/workflow_stage.py enter feature design --user-config ~/.stage-playbook.json
+```
+
 也可执行只读续跑输入组装命令 `next-input`，从留档事件中严格按连续序号还原当前有效 `artifacts`（自动跳过失败事件、按步骤作用域与 `invalidate` 清理失效产物、支持中间阶段起步留档，并拒绝空目录、损坏/乱序 JSON、缺失关键回执、外部符号链接逃逸及同一目录混写不同 `playbook`），输出包含 `playbook`、`status`、`command`、`step`、`required_artifacts`、`missing_artifacts`、`artifacts` 与 `risks` 的扁平 JSON，可直接通过管道送入下一步 `enter` / `finish`（终态 `done` / `halt` 时返回 `ok: true` 且 `command: null`）：
 
 ```sh
