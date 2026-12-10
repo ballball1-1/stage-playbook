@@ -122,7 +122,7 @@ printf '%s\n' '{"artifacts":{},"risks":[]}' |
 
 两个最小输入从需求或诊断已经形成 `brief` 的时点开始。阶段入口返回 `tracks`，其中的 `invocation.path` 指向原始 `SKILL.md`，`resource_dir` 是其相对资源的起点。主 Agent 读取文件，按适用范围调用其中的方法，再提交包含阶段输出的 JSON 给 `finish`。完整交接及回退示例见 [执行说明](workflow-execution.md)。
 
-CLI 检查结构、必填字段和关联版本，按风险筛选分工，并根据验收结论路由。主 Agent 承担实际代理派发、代码修改、测试、证据判断和合并。Skill 绑定检查核对文件可读性。已有 Skill checkout 的版本检查由获取脚本完成。CLI 同时提供可选的 `--record-dir DIR` 自动留档每次 `enter`/`finish` 快照与回执、`status --record-dir DIR [--format json|markdown]` 只读汇总留档进度、评审概览、交付元数据（`commit_sha` / `pr_url`）与待授权项（`--format markdown` 直接输出面向 PR 审稿人的 30 秒信任摘要，不泄露本机留档路径）、`next-input --record-dir DIR` 只读续跑输入组装（支持 `--candidate-manifest PATH|-` 与 `--candidate-file FILE...` 注入候选指纹）、`candidate-manifest` / `--verify-candidate` 未提交候选文件指纹核对，以及 `verification_record.reviews` 评审执行者与候选指纹关联校验，用法见 [执行说明](workflow-execution.md)。
+CLI 检查结构、必填字段和关联版本，按风险筛选分工，并根据验收结论路由。主 Agent 承担实际代理派发、代码修改、测试、证据判断和合并。Skill 绑定检查核对文件可读性。已有 Skill checkout 的版本检查由获取脚本完成。CLI 同时提供可选的 `--record-dir DIR` 自动留档每次 `enter`/`finish` 快照与回执、`status --record-dir DIR [--format json|markdown]` 只读汇总留档进度、评审概览、交付元数据（`commit_sha` / `pr_url`）与待授权项（`--format markdown` 直接输出面向 PR 审稿人的 30 秒信任摘要，不泄露本机留档路径）、`next-input --record-dir DIR` 只读续跑输入组装（支持 `--candidate-manifest PATH|-` 与 `--candidate-file FILE...` 注入候选指纹）、`candidate-manifest` / `--verify-candidate` 未提交候选文件指纹核对、`verification_record.reviews` 评审执行者与候选指纹关联校验，以及面向个人工作偏好的**两层用户本地覆盖配置**（`--user-config PATH` / `$STAGE_PLAYBOOK_USER_CONFIG` / `~/.stage-playbook.json`，支持 `--no-user-config` 隔离，在严守五阶段核心不变量的前提下自配个人 Skill 与每路 `runner`），完整设计见 [可配置阶段分工与跨引擎 Runner 设计方案](docs/configurable-stage-runner-design.md)，用法见 [执行说明](workflow-execution.md)。
 
 ## 固定 Skill 来源
 
@@ -188,6 +188,7 @@ python3 -B scripts/check-workflow.py
 - [templates/](templates/) · 跨仓库接入片段（[AGENTS.snippet.md](templates/AGENTS.snippet.md)）与通用 POSIX 单命令本地验证模板（[verify-local.template.sh](templates/verify-local.template.sh)）
 - [AGENTS.md](AGENTS.md) · 单命令本地验证入口、可逆自治边界与不可逆动作审批守则（[.github/workflows/ci.yml](.github/workflows/ci.yml) 在无依赖预检与抓取后复用 `scripts/verify-local.sh`）
 - [workflow-stage-config.json](workflow-stage-config.json) · 两条路线、共用阶段和 Skill 绑定
+- [docs/configurable-stage-runner-design.md](docs/configurable-stage-runner-design.md) · 两层用户本地覆盖配置与跨引擎 Runner 分层定稿方案（D1–D4）
 - [workflow-execution.md](workflow-execution.md) · CLI 输入、交接与回退协议
 - [examples/](examples/) · 两条路线的起步输入
 - [scripts/](scripts/) · 阶段 CLI（[workflow_stage.py](scripts/workflow_stage.py)）、本地五阶段可视化看板（[dashboard.py](scripts/dashboard.py)）、业务仓一键接入（[init-repo.sh](scripts/init-repo.sh)）、依赖获取（[fetch-skills.sh](scripts/fetch-skills.sh)）和本地验证（[verify-local.sh](scripts/verify-local.sh) / [check-workflow.py](scripts/check-workflow.py)）

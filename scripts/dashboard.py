@@ -308,14 +308,39 @@ def build_timeline(records, sensitive_paths, source_label):
                         for method in track["methods"]:
                             if isinstance(method, dict) and isinstance(method.get("skill"), str):
                                 methods.append(method["skill"])
-                    tracks_summary.append(
-                        {
-                            "id": track.get("id"),
-                            "skill": track.get("skill"),
-                            "when": track.get("when"),
-                            "methods": methods,
-                        }
+                    runner = None
+                    raw_runner = track.get("runner")
+                    if isinstance(raw_runner, dict):
+                        engine = raw_runner.get("engine")
+                        if isinstance(engine, str) and engine.strip():
+                            runner = {"engine": engine.strip()}
+                            for rk in ("model", "effort"):
+                                rv = raw_runner.get(rk)
+                                if isinstance(rv, str) and rv.strip():
+                                    runner[rk] = rv.strip()
+                    source = (
+                        track.get("source").strip()
+                        if isinstance(track.get("source"), str) and track.get("source").strip()
+                        else None
                     )
+                    interaction_mode = (
+                        track.get("interaction_mode").strip()
+                        if isinstance(track.get("interaction_mode"), str) and track.get("interaction_mode").strip()
+                        else None
+                    )
+                    track_entry = {
+                        "id": track.get("id"),
+                        "skill": track.get("skill"),
+                        "when": track.get("when"),
+                        "methods": methods,
+                    }
+                    if runner is not None:
+                        track_entry["runner"] = runner
+                    if source is not None:
+                        track_entry["source"] = source
+                    if interaction_mode is not None:
+                        track_entry["interaction_mode"] = interaction_mode
+                    tracks_summary.append(track_entry)
 
         raw_risks = request.get("risks")
         risks = [r for r in raw_risks if isinstance(r, str)] if isinstance(raw_risks, list) else []
@@ -1014,6 +1039,48 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     flex-wrap: wrap;
     gap: 6px 12px;
   }
+  .track-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+  .track-chip {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .runner-tag {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--blue-bg);
+    color: var(--blue);
+    border: 1px solid var(--blue-border);
+  }
+  .source-tag {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--slate-bg);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+  }
+  .source-tag.src-override {
+    background: var(--amber-bg);
+    color: var(--amber);
+    border-color: var(--amber-border);
+  }
 
   .review-box {
     background: var(--surface);
@@ -1388,14 +1455,28 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
       var subItems = [];
       if (ev.tracks && ev.tracks.length) {
-        var trackNames = ev.tracks.map(function (t) {
-          var s = t.skill || t.id || "-";
+        var trackChips = ev.tracks.map(function (t) {
+          var label = t.skill || t.id || "-";
           if (t.methods && t.methods.length) {
-            s += " [" + t.methods.join(", ") + "]";
+            label += " [" + t.methods.join(", ") + "]";
           }
-          return s;
+          var parts = [h("span", { className: "mono" }, label)];
+          if (t.runner && t.runner.engine) {
+            var runnerParts = [t.runner.engine];
+            if (t.runner.model) runnerParts.push(t.runner.model);
+            if (t.runner.effort) runnerParts.push(t.runner.effort);
+            parts.push(h("span", { className: "runner-tag" }, runnerParts.join(" / ")));
+          }
+          if (t.source) {
+            parts.push(h("span", {
+              className: "source-tag" + (t.source === "user_override" ? " src-override" : "")
+            }, t.source));
+          }
+          return h("span", { className: "track-chip" }, parts);
         });
-        subItems.push(h("span", {}, "分工：" + trackNames.join("；")));
+        subItems.push(h("div", { className: "track-chip-row" }, [
+          h("span", { className: "meta-key" }, "分工：")
+        ].concat(trackChips)));
       }
       if (ev.risks && ev.risks.length) {
         subItems.push(h("span", {}, "风险标签：" + ev.risks.join(", ")));

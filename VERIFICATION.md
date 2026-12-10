@@ -153,3 +153,16 @@
   - 真实试点数据核验：对 `.workflow-skills/trusted-flow-trials` 4 条真实五阶段留档目录执行 `--export-html` 至临时文件并清理，生成 96.9 KB 自包含 HTML，核验全部 4 条任务（`done: 4`、`pending_auth: 4`，含 2 条真实回退轨迹）解析完整、零外链 URL 且零本机路径泄露。
   - 标准环境 `./scripts/verify-local.sh` 9/9 全绿（总耗时 `10.79s`，84 个已跟踪文件隐私扫描零匹配）；在仓库外空工作目录叠加剔除 `ruby` 的纯净 `PATH`（显式核验 `command -v ruby` 退出码 `1`）实跑 `./scripts/verify-local.sh` 9/9 全绿（总耗时 `10.68s`）及 `dashboard.py --export-html` 空态导出通过。
 - 验证边界说明：本轮验证在 macOS `/bin/sh`、Python 3.9.6 与剔除 `ruby` 的纯净 `PATH` 下完成真实 HTTP 服务端/接口、静态 HTML 导出、JS 语法、安全边界与真实试点数据核验；真实桌面浏览器交互渲染与 GitHub Actions `ubuntu-latest` 远端 Linux CI 需待授权推送分支并开 PR 后进一步实测确认。
+
+## 可配置阶段分工与跨引擎 Runner Phase 1（D1–D4 定稿落地）
+
+- 定稿 [docs/configurable-stage-runner-design.md](docs/configurable-stage-runner-design.md)（明确采纳 D1–D4 推荐方案）并在 [scripts/workflow_stage.py](scripts/workflow_stage.py) 与 [scripts/dashboard.py](scripts/dashboard.py) 落地 Phase 1（纯 Python 3.9+ 标准库零依赖，无用户配置时所有 CLI 输出与错误契约 100% 向后兼容，并同步更新 [workflow-experiment/results/inputs.json](workflow-experiment/results/inputs.json) 中 `scripts/workflow_stage.py` 的 SHA-256，冻结历史配置、候选与汇总零改动）：
+  - **两层用户本地覆盖配置（D1 & D2）**：`validate`、`validate-skills` 与 `enter` 接入 `--user-config PATH`（含 `=` 形式）与 `--no-user-config`（互斥报错），默认按 `--user-config PATH` > `$STAGE_PLAYBOOK_USER_CONFIG` > `~/.stage-playbook.json` 加载；支持个人 `skill_bindings`、`adapter_rules` 命名空间追加、`stage_overrides`（`mode: "replace"` 默认仅替换 `when: "always"` 分工并保留条件护栏、显式 `"replace_all": true` 全替换、`mode: "append"`、`track_runners`），强制校验 5 条核心不变量（严禁篡改 `steps`/`required_fields`/`brief_fields`/`on_verify`/`deliver` 门禁、`implement`/`fix`/`deliver` 严禁拆多写手、单阶段严禁并存多个 `lead_interactive`、每阶段至少保留 1 条 `always` 分工及 `runner`/`interaction_mode` Schema）。启用用户覆盖时，`enter` 在选中 `tracks[]` 中透出 `source`（`"base"` / `"user_override"`）、`runner` 与 `interaction_mode`，并按选中命名空间自动聚合透出 `adapter_rules`。
+  - **测试/审计隔离**：[scripts/verify-local.sh](scripts/verify-local.sh) 显式传入 `--no-user-config`，[scripts/check-workflow.py](scripts/check-workflow.py) 与 [workflow-experiment/audit.py](workflow-experiment/audit.py) 自动隔离 `HOME` 与 `STAGE_PLAYBOOK_USER_CONFIG`，防止开发者本机 `~/.stage-playbook.json` 污染 CI 或历史审计。
+  - **看板时间线联动（D3）**：[scripts/dashboard.py](scripts/dashboard.py) 详情时间线以只读安全标签（纯 `textContent`，无 `innerHTML`、零路径泄露）展示 `enter` 记录的各路 `runner`（`engine`/`model`/`effort`）与 `source`；`status --format markdown` 保持既有 30 秒审稿表格紧凑结构不变。
+- **实测结果（Python 3.9.6、Git 2.54.0）**：
+  - 在 [scripts/check-workflow.py](scripts/check-workflow.py) 新增并行测试套件 `check_user_config_and_runner_dashboard`，实测 `design` 阶段双路异构配置（`pi/gemini` + `mattpocock/grill-me` 含 `../grilling/SKILL.md`，以及 `codex/gpt` + `superpowers/brainstorming`）、D1 优先级与 `--no-user-config` 隔离、D2 `replace` 保留条件护栏 vs `replace_all: true`、`mode: "append"`、`track_runners`、5 条核心不变量全部负向拦截、用户 `resources` 不可读拦截、看板 API/静态导出 `runner` 与 `source` 展示及 `runner.model` XSS 转义、`status --format markdown` 紧凑不变。
+  - 使用 macOS 系统 `jsc` 复验更新后的看板内联 JS 语法通过（退出码 `0`）。
+  - 标准环境 `./scripts/verify-local.sh` 9/9 全绿（总耗时 `26.05s`，85 个已跟踪/新增文件隐私扫描零匹配）。
+  - 仓库外空目录 + 剔除 `ruby` 的纯净 `PATH`（显式验证 `command -v ruby` 退出码 `1`）+ 破坏性本机 `~/.stage-playbook.json` 与 `$STAGE_PLAYBOOK_USER_CONFIG` 环境变量下实跑 `./scripts/verify-local.sh` 9/9 全绿（总耗时 `26.47s`），证明测试与审计隔离防线有效。
+- 验证边界说明：本轮验证覆盖 Phase 1 配置合并、不变量校验、看板只读展示、测试/审计隔离与无 Ruby 外部目录运行；Phase 2 跨引擎真实派发（路线 2A 对接宿主 ADE）尚未实现，远端 Linux CI 随本分支 PR 触发核验。

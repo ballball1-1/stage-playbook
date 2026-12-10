@@ -29,10 +29,22 @@ STAGE_SKILLS = {
 }
 
 
-def invoke(*args, state=None, raw=None, error=None, cli=CLI, cwd=None):
+ISOLATED_HOME = None
+
+
+def cli_env(env=None):
+    if env is not None:
+        return env
+    clean = {k: v for k, v in os.environ.items() if k != "STAGE_PLAYBOOK_USER_CONFIG"}
+    if ISOLATED_HOME is not None:
+        clean["HOME"] = ISOLATED_HOME
+    return clean
+
+
+def invoke(*args, state=None, raw=None, error=None, cli=CLI, cwd=None, env=None):
     result = subprocess.run(
         [sys.executable, "-B", str(cli), *args], input=raw if raw is not None else json.dumps(state),
-        text=True, encoding="utf-8", capture_output=True, cwd=cwd,
+        text=True, encoding="utf-8", capture_output=True, cwd=cwd, env=cli_env(env),
     )
     expected_exit = 0 if error is None else 1
     output = result.stdout if error is None else result.stderr
@@ -1804,11 +1816,11 @@ def check_cross_repo_external_flow():
     return "cross-repo external flow: full 5-stage feature -> done with --base-dir and --verify-candidate passed"
 
 
-def invoke_raw(*args, state=None, raw=None, cli=CLI, cwd=None):
+def invoke_raw(*args, state=None, raw=None, cli=CLI, cwd=None, env=None):
     return subprocess.run(
         [sys.executable, "-B", str(cli), *args],
         input=raw if raw is not None else (json.dumps(state) if state is not None else None),
-        text=True, encoding="utf-8", capture_output=True, cwd=cwd,
+        text=True, encoding="utf-8", capture_output=True, cwd=cwd, env=cli_env(env),
     )
 
 
@@ -2657,6 +2669,458 @@ def check_dashboard():
     return "dashboard.py: live HTTP API, status parity, traversal/405/XSS/privacy guards, legacy 4-stage & --export-html passed"
 
 
+def check_user_config_and_runner_dashboard():
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def http_get(url):
+        req = urllib.request.Request(url, method="GET")
+        try:
+            with opener.open(req, timeout=5) as resp:
+                return resp.status, dict(resp.headers.items()), resp.read().decode("utf-8")
+        except urllib.error.HTTPError as err:
+            return err.code, dict(err.headers.items()), err.read().decode("utf-8")
+
+    with TemporaryDirectory() as directory:
+        tmp = Path(directory)
+
+        # 1. Dual-track heterogeneous design config (pi/gemini/grill-me + codex/gpt/brainstorming).
+        dual_cfg = {
+            "version": 1,
+            "skill_bindings": {
+                "mattpocock/grill-me": ".workflow-skills/mattpocock-skills/skills/productivity/grill-me/SKILL.md",
+                "superpowers/brainstorming": ".workflow-skills/superpowers/skills/brainstorming/SKILL.md",
+            },
+            "adapter_rules": {
+                "superpowers": [
+                    "在 design 阶段仅输出结构化方案与问题清单汇入 brief，禁止落盘独立设计文档或自动跳转 writing-plans。"
+                ]
+            },
+            "stage_overrides": {
+                "design": {
+                    "mode": "replace",
+                    "tracks": [
+                        {
+                            "id": "design_grill_gemini",
+                            "when": "always",
+                            "skill": "mattpocock/grill-me",
+                            "resources": ["../grilling/SKILL.md"],
+                            "interaction_mode": "readonly_parallel",
+                            "runner": {"engine": "pi", "model": "gemini", "effort": "high"},
+                            "scope": "只读查证代码库后按 grilling 设计树提炼前沿问题与边界假设。",
+                            "returns": "事实、前沿问题清单与边界假设",
+                        },
+                        {
+                            "id": "design_brainstorm_gpt",
+                            "when": "always",
+                            "skill": "superpowers/brainstorming",
+                            "interaction_mode": "readonly_parallel",
+                            "runner": {"engine": "codex", "model": "gpt", "effort": "high"},
+                            "scope": "只读理解代码库并产出备选方案对比与待确认问题。",
+                            "returns": "备选方案对比与推荐",
+                        },
+                    ],
+                },
+                "implement": {
+                    "track_runners": {
+                        "implement_slices": {"engine": "claude-code", "model": "opus", "effort": "high"}
+                    }
+                },
+            },
+        }
+        dual_path = tmp / "dual-design.json"
+        dual_path.write_text(json.dumps(dual_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        assert invoke("validate", "--user-config", str(dual_path))["playbooks"] == ["feature", "bug_fix"]
+        val_skills = invoke("validate-skills", f"--user-config={dual_path}")["skills"]
+        assert "mattpocock/grill-me" in val_skills and "superpowers/brainstorming" in val_skills, val_skills
+        assert Path(val_skills["mattpocock/grill-me"]).is_file()
+        assert (Path(val_skills["mattpocock/grill-me"]).parent / "../grilling/SKILL.md").resolve().is_file()
+        assert Path(val_skills["superpowers/brainstorming"]).is_file()
+
+        # Baseline (no user config) has zero source/runner fields and byte-for-byte parity.
+        base_enter = invoke("enter", "feature", "design", state={"artifacts": {}, "risks": []})
+        assert len(base_enter["tracks"]) == 1 and base_enter["tracks"][0]["skill"] == "mattpocock/grill-with-docs"
+        assert "source" not in base_enter["tracks"][0] and "runner" not in base_enter["tracks"][0]
+
+        # With user config: dual tracks + runner + source + interaction_mode + merged adapter_rules.
+        dual_enter = invoke(
+            "enter", "feature", "design", "--user-config", str(dual_path),
+            state={"artifacts": {}, "risks": []},
+        )
+        assert [t["id"] for t in dual_enter["tracks"]] == ["design_grill_gemini", "design_brainstorm_gpt"], dual_enter
+        t1, t2 = dual_enter["tracks"]
+        assert t1["skill"] == "mattpocock/grill-me" and t1["source"] == "user_override"
+        assert t1["runner"] == {"engine": "pi", "model": "gemini", "effort": "high"}
+        assert t1["interaction_mode"] == "readonly_parallel"
+        assert t1["resources"] == ["../grilling/SKILL.md"]
+        assert t2["skill"] == "superpowers/brainstorming" and t2["source"] == "user_override"
+        assert t2["runner"] == {"engine": "codex", "model": "gpt", "effort": "high"}
+        assert t2["interaction_mode"] == "readonly_parallel"
+        assert set(dual_enter["adapter_rules"]) == {"mattpocock", "superpowers"}, dual_enter["adapter_rules"]
+        assert any("writing-plans" in r for r in dual_enter["adapter_rules"]["superpowers"])
+        assert any("local_ready" in r for r in dual_enter["adapter_rules"]["superpowers"])
+
+        # D2: mode="replace" preserves conditional base guardrails (e.g. architecture_boundary -> pstack/architect).
+        dual_with_risk = invoke(
+            "enter", "feature", "design", "--user-config", str(dual_path),
+            state={"artifacts": {}, "risks": ["architecture_boundary"]},
+        )
+        assert [t["id"] for t in dual_with_risk["tracks"]] == [
+            "design_grill_gemini", "design_brainstorm_gpt", "sketch_architecture"
+        ], dual_with_risk
+        assert dual_with_risk["tracks"][2]["source"] == "base"
+        assert "runner" not in dual_with_risk["tracks"][2]
+        assert set(dual_with_risk["adapter_rules"]) == {"mattpocock", "superpowers", "pstack"}
+
+        # D2: replace_all=true replaces conditional base tracks as well.
+        replace_all_cfg = copy.deepcopy(dual_cfg)
+        replace_all_cfg["stage_overrides"]["design"]["replace_all"] = True
+        replace_all_path = tmp / "replace-all.json"
+        replace_all_path.write_text(json.dumps(replace_all_cfg, ensure_ascii=False), encoding="utf-8")
+        assert invoke("validate", "--user-config", str(replace_all_path))["playbooks"] == ["feature", "bug_fix"]
+        ra_enter = invoke(
+            "enter", "feature", "design", "--user-config", str(replace_all_path),
+            state={"artifacts": {}, "risks": ["architecture_boundary"]},
+        )
+        assert [t["id"] for t in ra_enter["tracks"]] == ["design_grill_gemini", "design_brainstorm_gpt"], ra_enter
+
+        # track_runners on single-author implement stage keeps single track and attaches runner + source="user_override".
+        plan_state = json.loads((ROOT / "examples/feature-plan.json").read_text(encoding="utf-8"))
+        plan_state["artifacts"]["plan_record"] = {
+            "brief_revision": plan_state["artifacts"]["brief"]["revision"],
+            "tasks": ["T1"],
+            "acceptance_mapping": plan_state["artifacts"]["brief"]["acceptance"],
+            "unresolved": [],
+        }
+        impl_enter = invoke(
+            "enter", "feature", "implement", "--user-config", str(dual_path),
+            state=plan_state,
+        )
+        assert len(impl_enter["tracks"]) == 1
+        assert impl_enter["tracks"][0]["id"] == "implement_slices"
+        assert impl_enter["tracks"][0]["source"] == "user_override"
+        assert impl_enter["tracks"][0]["runner"] == {"engine": "claude-code", "model": "opus", "effort": "high"}
+
+        # mode="append" keeps base always track (source="base") and appends user track (source="user_override").
+        append_cfg = {
+            "version": 1,
+            "skill_bindings": {
+                "superpowers/brainstorming": ".workflow-skills/superpowers/skills/brainstorming/SKILL.md"
+            },
+            "stage_overrides": {
+                "design": {
+                    "mode": "append",
+                    "tracks": [
+                        {
+                            "id": "extra_brainstorm",
+                            "when": "always",
+                            "skill": "superpowers/brainstorming",
+                            "interaction_mode": "readonly_parallel",
+                            "runner": {"engine": "codex", "model": "gpt"},
+                        }
+                    ],
+                }
+            },
+        }
+        append_path = tmp / "append.json"
+        append_path.write_text(json.dumps(append_cfg), encoding="utf-8")
+        app_enter = invoke("enter", "feature", "design", "--user-config", str(append_path), state={"artifacts": {}, "risks": []})
+        assert [(t["id"], t["source"]) for t in app_enter["tracks"]] == [
+            ("clarify_design", "base"),
+            ("extra_brainstorm", "user_override"),
+        ], app_enter
+
+        # 2. D1 precedence: --user-config > $STAGE_PLAYBOOK_USER_CONFIG > ~/.stage-playbook.json, and --no-user-config isolation.
+        fake_home = tmp / "fake-home"
+        fake_home.mkdir()
+
+        def write_runner_cfg(path, engine_name):
+            cfg = {
+                "version": 1,
+                "stage_overrides": {
+                    "design": {"track_runners": {"clarify_design": {"engine": engine_name}}}
+                },
+            }
+            path.write_text(json.dumps(cfg), encoding="utf-8")
+
+        home_cfg = fake_home / ".stage-playbook.json"
+        env_cfg = tmp / "env-config.json"
+        flag_cfg = tmp / "flag-config.json"
+        write_runner_cfg(home_cfg, "home-engine")
+        write_runner_cfg(env_cfg, "env-engine")
+        write_runner_cfg(flag_cfg, "flag-engine")
+
+        env_home_only = {k: v for k, v in os.environ.items() if k != "STAGE_PLAYBOOK_USER_CONFIG"}
+        env_home_only["HOME"] = str(fake_home)
+        r_home = invoke("enter", "feature", "design", state={"artifacts": {}, "risks": []}, env=env_home_only)
+        assert r_home["tracks"][0]["runner"] == {"engine": "home-engine"} and r_home["tracks"][0]["source"] == "user_override"
+
+        env_with_var = {**env_home_only, "STAGE_PLAYBOOK_USER_CONFIG": str(env_cfg)}
+        r_env = invoke("enter", "feature", "design", state={"artifacts": {}, "risks": []}, env=env_with_var)
+        assert r_env["tracks"][0]["runner"] == {"engine": "env-engine"}
+
+        r_flag = invoke("enter", "feature", "design", "--user-config", str(flag_cfg), state={"artifacts": {}, "risks": []}, env=env_with_var)
+        assert r_flag["tracks"][0]["runner"] == {"engine": "flag-engine"}
+
+        r_iso = invoke("enter", "feature", "design", "--no-user-config", state={"artifacts": {}, "risks": []}, env=env_with_var)
+        assert r_iso == base_enter
+
+        invoke(
+            "validate", "--user-config", str(flag_cfg), "--no-user-config",
+            error="--user-config and --no-user-config cannot be combined",
+            env=env_home_only,
+        )
+        invoke("validate", "--user-config", str(tmp / "missing.json"), error="unreadable user config", env=env_home_only)
+        invoke(
+            "validate",
+            error="unreadable user config",
+            env={**env_home_only, "STAGE_PLAYBOOK_USER_CONFIG": str(tmp / "missing-env.json")},
+        )
+
+        # 3. Core invariants & schema negative tests (all 5 invariants enforced).
+        bad_configs = [
+            ({"version": 1, "playbooks": {}}, "cannot override core invariant field: playbooks"),
+            ({"version": 1, "stages": {}}, "cannot override core invariant field: stages"),
+            ({"version": 1, "steps": ["design"]}, "cannot override core invariant field: steps"),
+            ({"version": 1, "on_verify": {}}, "cannot override core invariant field: on_verify"),
+            ({"version": 1, "required_fields": []}, "cannot override core invariant field: required_fields"),
+            ({"version": 1, "unknown_top": 1}, "unsupported top-level key: unknown_top"),
+            (
+                {"version": 1, "stage_overrides": {"design": {"inputs": ["brief"]}}},
+                "cannot override core stage invariant field: inputs",
+            ),
+            (
+                {"version": 1, "stage_overrides": {"deliver": {"required_fields": []}}},
+                "cannot override core stage invariant field: required_fields",
+            ),
+            (
+                {"version": 1, "stage_overrides": {"verify": {"outcomes": ["pass"]}}},
+                "cannot override core stage invariant field: outcomes",
+            ),
+            # Single-author invariant on implement, fix, deliver.
+            (
+                {
+                    "version": 1,
+                    "stage_overrides": {
+                        "implement": {
+                            "mode": "append",
+                            "tracks": [{"id": "writer2", "when": "always", "skill": "addyosmani/incremental-implementation"}],
+                        }
+                    },
+                },
+                "single-author write stage cannot declare multiple tracks",
+            ),
+            (
+                {
+                    "version": 1,
+                    "stage_overrides": {
+                        "fix": {
+                            "mode": "replace",
+                            "tracks": [
+                                {"id": "fix1", "when": "always", "skill": "superpowers/test-driven-development"},
+                                {"id": "fix2", "when": "always", "skill": "superpowers/test-driven-development"},
+                            ],
+                        }
+                    },
+                },
+                "single-author write stage cannot declare multiple tracks",
+            ),
+            (
+                {
+                    "version": 1,
+                    "stage_overrides": {
+                        "deliver": {
+                            "mode": "append",
+                            "tracks": [{"id": "deliv2", "when": "always", "skill": "superpowers/finishing-a-development-branch"}],
+                        }
+                    },
+                },
+                "single-author write stage cannot declare multiple tracks",
+            ),
+            # Interactive anti-collision invariant: multiple lead_interactive tracks forbidden.
+            (
+                {
+                    "version": 1,
+                    "stage_overrides": {
+                        "design": {
+                            "mode": "replace",
+                            "tracks": [
+                                {
+                                    "id": "lead1",
+                                    "when": "always",
+                                    "skill": "mattpocock/grill-with-docs",
+                                    "interaction_mode": "lead_interactive",
+                                },
+                                {
+                                    "id": "lead2",
+                                    "when": "always",
+                                    "skill": "pstack/architect",
+                                    "interaction_mode": "lead_interactive",
+                                },
+                            ],
+                        }
+                    },
+                },
+                "multiple lead_interactive tracks are forbidden",
+            ),
+            # Missing always track, replace_all with append, invalid runner, invalid interaction_mode, unknown trigger, unknown track_runners.
+            (
+                {
+                    "version": 1,
+                    "stage_overrides": {
+                        "design": {
+                            "mode": "replace",
+                            "replace_all": True,
+                            "tracks": [{"id": "cond_only", "when": "architecture_boundary", "skill": "pstack/architect"}],
+                        }
+                    },
+                },
+                "stage must keep at least one always track",
+            ),
+            (
+                {
+                    "version": 1,
+                    "stage_overrides": {
+                        "design": {
+                            "mode": "append",
+                            "replace_all": True,
+                            "tracks": [{"id": "t2", "when": "always", "skill": "pstack/architect"}],
+                        }
+                    },
+                },
+                "replace_all is only valid when mode is replace",
+            ),
+            (
+                {
+                    "version": 1,
+                    "stage_overrides": {"design": {"track_runners": {"clarify_design": {"model": "gpt"}}}},
+                },
+                "runner.engine must be a nonempty string",
+            ),
+            (
+                {
+                    "version": 1,
+                    "stage_overrides": {"design": {"track_runners": {"clarify_design": {"engine": "pi", "extra": "x"}}}},
+                },
+                "unsupported runner fields: extra",
+            ),
+            (
+                {
+                    "version": 1,
+                    "stage_overrides": {"design": {"track_runners": {"no_such_track": {"engine": "pi"}}}},
+                },
+                "unknown track id: no_such_track",
+            ),
+            (
+                {
+                    "version": 1,
+                    "stage_overrides": {
+                        "design": {
+                            "mode": "replace",
+                            "tracks": [
+                                {
+                                    "id": "bad_mode",
+                                    "when": "always",
+                                    "skill": "mattpocock/grill-with-docs",
+                                    "interaction_mode": "chaos",
+                                }
+                            ],
+                        }
+                    },
+                },
+                "invalid interaction_mode",
+            ),
+            (
+                {
+                    "version": 1,
+                    "stage_overrides": {
+                        "design": {
+                            "mode": "append",
+                            "tracks": [{"id": "bad_trig", "when": "nonexistent_trigger", "skill": "pstack/architect"}],
+                        }
+                    },
+                },
+                "missing triggers: nonexistent_trigger",
+            ),
+        ]
+        for idx, (cfg_obj, expected_err) in enumerate(bad_configs):
+            bad_path = tmp / f"bad-{idx}.json"
+            bad_path.write_text(json.dumps(cfg_obj), encoding="utf-8")
+            invoke("validate", "--user-config", str(bad_path), error=expected_err)
+
+        # Unreadable user track resource rejected by validate-skills.
+        bad_res_cfg = copy.deepcopy(dual_cfg)
+        bad_res_cfg["stage_overrides"]["design"]["tracks"][0]["resources"] = ["../missing-resource/SKILL.md"]
+        bad_res_path = tmp / "bad-res.json"
+        bad_res_path.write_text(json.dumps(bad_res_cfg), encoding="utf-8")
+        invoke("validate-skills", "--user-config", str(bad_res_path), error="unreadable resource")
+
+        # 4. D3 Dashboard runner & source display + XSS safety + status --format markdown unchanged.
+        xss_model = "gemini-<script>alert(1)</script>"
+        dash_cfg = copy.deepcopy(dual_cfg)
+        dash_cfg["stage_overrides"]["design"]["tracks"][0]["runner"]["model"] = xss_model
+        dash_cfg_path = tmp / "dash-dual.json"
+        dash_cfg_path.write_text(json.dumps(dash_cfg, ensure_ascii=False), encoding="utf-8")
+
+        dash_runs = tmp / "dash-runs"
+        rec_dir = dash_runs / "dual-design-task"
+        invoke(
+            "enter", "feature", "design",
+            "--record-dir", str(rec_dir),
+            "--user-config", str(dash_cfg_path),
+            state={"artifacts": {}, "risks": ["architecture_boundary"]},
+        )
+
+        # status --format markdown stays compact (D3: no runner column added).
+        md_out = invoke_raw("status", "--record-dir", str(rec_dir), "--format", "markdown")
+        assert md_out.returncode == 0, md_out.stderr
+        assert_markdown_table_clean(md_out.stdout)
+        assert "runner" not in md_out.stdout.lower()
+
+        # Live dashboard API exposes timeline track runner/source/interaction_mode without leaking paths.
+        proc = subprocess.Popen(
+            [sys.executable, "-B", str(DASHBOARD), "--runs-dir", str(dash_runs), "--port", "0"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+        )
+        try:
+            assert proc.stdout is not None
+            first_line = proc.stdout.readline().strip()
+            m = re.search(r"http://127\.0\.0\.1:(\d+)/", first_line)
+            assert m is not None, first_line
+            base_url = f"http://127.0.0.1:{m.group(1)}"
+            st, _, detail_body = http_get(f"{base_url}/api/runs/dual-design-task")
+            assert st == 200, (st, detail_body)
+            assert str(tmp) not in detail_body and str(ROOT) not in detail_body
+            tracks = json.loads(detail_body)["run"]["timeline"][0]["tracks"]
+            assert len(tracks) == 3, tracks
+            assert tracks[0]["runner"] == {"engine": "pi", "model": xss_model, "effort": "high"}
+            assert tracks[0]["source"] == "user_override" and tracks[0]["interaction_mode"] == "readonly_parallel"
+            assert tracks[1]["runner"] == {"engine": "codex", "model": "gpt", "effort": "high"}
+            assert tracks[1]["source"] == "user_override"
+            assert tracks[2]["source"] == "base" and "runner" not in tracks[2]
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+        # Static HTML export escapes XSS inside runner.model and renders clean bootstrap JSON.
+        exp_path = tmp / "runner-export.html"
+        exp = subprocess.run(
+            [sys.executable, "-B", str(DASHBOARD), "--runs-dir", str(dash_runs), "--export-html", str(exp_path)],
+            text=True, encoding="utf-8", capture_output=True,
+        )
+        assert exp.returncode == 0, exp.stderr
+        exp_html = exp_path.read_text(encoding="utf-8")
+        assert xss_model not in exp_html
+        assert r"\u003cscript\u003ealert(1)\u003c/script\u003e" in exp_html
+        assert str(tmp) not in exp_html and str(ROOT) not in exp_html
+
+    return "user-config Phase 1: D1 precedence/isolation, D2 replace/replace_all, 5 core invariants & D3 dashboard runner/XSS passed"
+
+
 def positive_int(value):
     parsed = int(value)
     if parsed < 1:
@@ -2675,75 +3139,82 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
 
-    assert invoke("validate")["playbooks"] == ["feature", "bug_fix"]
-    skills = invoke("validate-skills")["skills"]
-    resources = {
-        "pstack/architect": "SKILL.md",
-        "pstack/arena": "SKILL.md",
-        "pstack/how": "SKILL.md",
-        "pstack/why": "SKILL.md",
-        "pstack/deslop": "SKILL.md",
-        "pstack/benchmark-checklist": "SKILL.md",
-        "pstack/blast-radius": "scripts/impact.py",
-        "pstack/interrogate": "SKILL.md",
-        "pstack/make-pr-easy-to-review": "SKILL.md",
-        "pstack/fix-ci": "scripts/diagnostics.mjs",
-        "pstack/fix-merge-conflicts": "SKILL.md",
-        "mattpocock/grill-with-docs": "SKILL.md",
-        "mattpocock/code-review": "SKILL.md",
-        "addyosmani/api-and-interface-design": "SKILL.md",
-        "addyosmani/incremental-implementation": "references/shared/definition-of-done.md",
-        "addyosmani/security-and-hardening": "references/hardening-patterns.md",
-        "addyosmani/performance-optimization": "references/optimization-patterns.md",
-        "addyosmani/frontend-ui-engineering": "references/shared/accessibility-checklist.md",
-        "addyosmani/shipping-and-launch": "references/shared/definition-of-done.md",
-        "addyosmani/deprecation-and-migration": "SKILL.md",
-        "addyosmani/planning-and-task-breakdown": "references/shared/definition-of-done.md",
-        "addyosmani/test-driven-development": "references/shared/testing-patterns.md",
-        "superpowers/subagent-driven-development": "task-reviewer-prompt.md",
-        "superpowers/systematic-debugging": "root-cause-tracing.md",
-        "superpowers/test-driven-development": "writing-good-tests.md",
-        "superpowers/verification-before-completion": "SKILL.md",
-        "superpowers/finishing-a-development-branch": "SKILL.md",
-    }
-    assert set(skills) == set(resources)
-    for reference, resource in resources.items():
-        assert (Path(skills[reference]).parent / resource).read_text(encoding="utf-8").strip(), (reference, resource)
+    global ISOLATED_HOME
+    with TemporaryDirectory() as isolated_home_dir:
+        ISOLATED_HOME = isolated_home_dir
+        try:
+            assert invoke("validate")["playbooks"] == ["feature", "bug_fix"]
+            skills = invoke("validate-skills")["skills"]
+            resources = {
+                "pstack/architect": "SKILL.md",
+                "pstack/arena": "SKILL.md",
+                "pstack/how": "SKILL.md",
+                "pstack/why": "SKILL.md",
+                "pstack/deslop": "SKILL.md",
+                "pstack/benchmark-checklist": "SKILL.md",
+                "pstack/blast-radius": "scripts/impact.py",
+                "pstack/interrogate": "SKILL.md",
+                "pstack/make-pr-easy-to-review": "SKILL.md",
+                "pstack/fix-ci": "scripts/diagnostics.mjs",
+                "pstack/fix-merge-conflicts": "SKILL.md",
+                "mattpocock/grill-with-docs": "SKILL.md",
+                "mattpocock/code-review": "SKILL.md",
+                "addyosmani/api-and-interface-design": "SKILL.md",
+                "addyosmani/incremental-implementation": "references/shared/definition-of-done.md",
+                "addyosmani/security-and-hardening": "references/hardening-patterns.md",
+                "addyosmani/performance-optimization": "references/optimization-patterns.md",
+                "addyosmani/frontend-ui-engineering": "references/shared/accessibility-checklist.md",
+                "addyosmani/shipping-and-launch": "references/shared/definition-of-done.md",
+                "addyosmani/deprecation-and-migration": "SKILL.md",
+                "addyosmani/planning-and-task-breakdown": "references/shared/definition-of-done.md",
+                "addyosmani/test-driven-development": "references/shared/testing-patterns.md",
+                "superpowers/subagent-driven-development": "task-reviewer-prompt.md",
+                "superpowers/systematic-debugging": "root-cause-tracing.md",
+                "superpowers/test-driven-development": "writing-good-tests.md",
+                "superpowers/verification-before-completion": "SKILL.md",
+                "superpowers/finishing-a-development-branch": "SKILL.md",
+            }
+            assert set(skills) == set(resources)
+            for reference, resource in resources.items():
+                assert (Path(skills[reference]).parent / resource).read_text(encoding="utf-8").strip(), (reference, resource)
 
-    invoke("enter", "feature", "plan", raw="{", error="invalid JSON")
-    invoke("enter", "feature", "plan", raw="[]", error="request must be an object")
-    invoke("enter", "feature", "absent", state={"artifacts": {}}, error="unknown step")
+            invoke("enter", "feature", "plan", raw="{", error="invalid JSON")
+            invoke("enter", "feature", "plan", raw="[]", error="request must be an object")
+            invoke("enter", "feature", "absent", state={"artifacts": {}}, error="unknown step")
 
-    feature_impl, feature_verify, feature_deliver = build_route_method_states("feature-plan.json")
-    bug_fix_impl, bug_fix_verify, bug_fix_deliver = build_route_method_states("bug-fix-plan.json")
-    tasks = [
-        lambda: check_route("feature", "design", "implement", "feature-plan.json", skills, include_methods=False),
-        lambda: check_implementation_methods("feature", "implement", feature_impl, skills),
-        lambda: check_verify_methods("feature", feature_verify, skills),
-        lambda: check_deliver_methods("feature", feature_deliver, skills),
-        lambda: check_route("bug_fix", "diagnose", "fix", "bug-fix-plan.json", skills, include_methods=False),
-        lambda: check_implementation_methods("bug_fix", "fix", bug_fix_impl, skills),
-        lambda: check_verify_methods("bug_fix", bug_fix_verify, skills),
-        lambda: check_deliver_methods("bug_fix", bug_fix_deliver, skills),
-        lambda: check_conditional_tracks(skills),
-        check_invalid_triggers,
-        check_config_compatibility_and_sequence_validation,
-        check_record_dir,
-        check_next_input_and_delivery_metadata,
-        check_candidate_manifest_and_reviews,
-        check_fetch_skills_status_error,
-        check_onboarding_skill_and_templates,
-        check_cross_repo_external_flow,
-        check_status_markdown_format,
-        check_init_repo_script,
-        check_dashboard,
-    ]
-    if args.jobs == 1:
-        messages = [task() for task in tasks]
-    else:
-        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            futures = [pool.submit(task) for task in tasks]
-            messages = [future.result() for future in futures]
+            feature_impl, feature_verify, feature_deliver = build_route_method_states("feature-plan.json")
+            bug_fix_impl, bug_fix_verify, bug_fix_deliver = build_route_method_states("bug-fix-plan.json")
+            tasks = [
+                lambda: check_route("feature", "design", "implement", "feature-plan.json", skills, include_methods=False),
+                lambda: check_implementation_methods("feature", "implement", feature_impl, skills),
+                lambda: check_verify_methods("feature", feature_verify, skills),
+                lambda: check_deliver_methods("feature", feature_deliver, skills),
+                lambda: check_route("bug_fix", "diagnose", "fix", "bug-fix-plan.json", skills, include_methods=False),
+                lambda: check_implementation_methods("bug_fix", "fix", bug_fix_impl, skills),
+                lambda: check_verify_methods("bug_fix", bug_fix_verify, skills),
+                lambda: check_deliver_methods("bug_fix", bug_fix_deliver, skills),
+                lambda: check_conditional_tracks(skills),
+                check_invalid_triggers,
+                check_config_compatibility_and_sequence_validation,
+                check_record_dir,
+                check_next_input_and_delivery_metadata,
+                check_candidate_manifest_and_reviews,
+                check_fetch_skills_status_error,
+                check_onboarding_skill_and_templates,
+                check_cross_repo_external_flow,
+                check_status_markdown_format,
+                check_init_repo_script,
+                check_dashboard,
+                check_user_config_and_runner_dashboard,
+            ]
+            if args.jobs == 1:
+                messages = [task() for task in tasks]
+            else:
+                with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                    futures = [pool.submit(task) for task in tasks]
+                    messages = [future.result() for future in futures]
+        finally:
+            ISOLATED_HOME = None
     for message in messages:
         if message:
             print(message)

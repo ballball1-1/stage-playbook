@@ -2,6 +2,7 @@
 import argparse
 from functools import partial
 import hashlib
+import os
 from pathlib import Path
 import re
 from shutil import copyfile
@@ -220,7 +221,18 @@ def main():
         copyfile(ROOT / "recorded-stage-config.json", replay_root / "workflow-stage-config.json")
         if args.check_skills:
             (replay_root / ".workflow-skills").symlink_to(PROJECT / ".workflow-skills", target_is_directory=True)
-        audit(args.check_skills, partial(run_stage, cli=cli))
+        prev_home = os.environ.get("HOME")
+        prev_user_cfg = os.environ.pop("STAGE_PLAYBOOK_USER_CONFIG", None)
+        os.environ["HOME"] = str(replay_root)
+        try:
+            audit(args.check_skills, partial(run_stage, cli=cli))
+        finally:
+            if prev_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = prev_home
+            if prev_user_cfg is not None:
+                os.environ["STAGE_PLAYBOOK_USER_CONFIG"] = prev_user_cfg
 
 
 if __name__ == "__main__":
