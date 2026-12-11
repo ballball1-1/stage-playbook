@@ -3,8 +3,8 @@ set -eu
 
 usage() {
     cat <<'EOF'
-usage: init-repo.sh [--target DIR] [--verify-cmd CMD] [--record-root DIR]
-                    [--playbook-ref REF] [--install-skill SKILLS_DIR] [--dry-run]
+usage: init-repo.sh [--target DIR] [--verify-cmd CMD] [--playbook-ref REF]
+                    [--install-skill SKILLS_DIR] [--dry-run]
 EOF
 }
 
@@ -34,7 +34,6 @@ ensure_trailing_newline() {
 
 target_dir="."
 verify_cmd="./scripts/verify-local.sh"
-record_root=".workflow-skills/runs"
 playbook_ref='$STAGE_PLAYBOOK_DIR'
 install_skill_dir=""
 install_skill_set=false
@@ -58,15 +57,6 @@ while [ "$#" -gt 0 ]; do
             ;;
         --verify-cmd=*)
             verify_cmd=${1#*=}
-            shift
-            ;;
-        --record-root)
-            [ "$#" -ge 2 ] || die_usage "--record-root requires a directory"
-            record_root=$2
-            shift 2
-            ;;
-        --record-root=*)
-            record_root=${1#*=}
             shift
             ;;
         --playbook-ref)
@@ -105,7 +95,6 @@ done
 
 [ -n "$target_dir" ] || die_usage "--target cannot be empty"
 [ -n "$verify_cmd" ] || die_usage "--verify-cmd cannot be empty"
-[ -n "$record_root" ] || die_usage "--record-root cannot be empty"
 [ -n "$playbook_ref" ] || die_usage "--playbook-ref cannot be empty"
 if "$install_skill_set" && [ -z "$install_skill_dir" ]; then
     die_usage "--install-skill cannot be empty"
@@ -113,9 +102,6 @@ fi
 
 if has_control_newline "$verify_cmd"; then
     die_usage "--verify-cmd cannot contain newlines"
-fi
-if has_control_newline "$record_root"; then
-    die_usage "--record-root cannot contain newlines"
 fi
 if has_control_newline "$playbook_ref"; then
     die_usage "--playbook-ref cannot contain newlines"
@@ -129,10 +115,15 @@ fi
 playbook_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 target_abs=$(CDPATH= cd -- "$target_dir" && pwd -P)
 
+playbooks_src="$playbook_root/.agents/playbooks"
 snippet_template="$playbook_root/templates/AGENTS.snippet.md"
 verify_template="$playbook_root/templates/verify-local.template.sh"
 skill_src="$playbook_root/skills/stage-playbook"
 
+if [ ! -d "$playbooks_src" ]; then
+    printf 'error: team playbooks directory is missing: %s\n' "$playbooks_src" >&2
+    exit 1
+fi
 if [ ! -f "$snippet_template" ] || [ ! -f "$verify_template" ]; then
     printf 'error: required Stage Playbook templates are missing under %s/templates\n' "$playbook_root" >&2
     exit 1
@@ -169,7 +160,35 @@ if [ -n "$install_skill_dir" ]; then
     fi
 fi
 
-# 1. Scaffold scripts/verify-local.sh when using the default verification entry
+# 1. Copy team .agents/playbooks/*.md patches (preserve existing files)
+playbooks_dest="$target_abs/.agents/playbooks"
+if [ -e "$playbooks_dest" ] && [ ! -d "$playbooks_dest" ]; then
+    printf 'error: .agents/playbooks exists and is not a directory: %s\n' "$playbooks_dest" >&2
+    exit 1
+fi
+
+found_playbook=false
+for src_file in "$playbooks_src"/*.md; do
+    [ -f "$src_file" ] || continue
+    found_playbook=true
+    base_name=$(basename -- "$src_file")
+    dest_file="$playbooks_dest/$base_name"
+    if [ -e "$dest_file" ] || [ -L "$dest_file" ]; then
+        printf '[skip] .agents/playbooks/%s already exists (preserved)\n' "$base_name"
+    elif "$dry_run"; then
+        printf '[dry-run] create .agents/playbooks/%s\n' "$base_name"
+    else
+        mkdir -p "$playbooks_dest"
+        cp "$src_file" "$dest_file"
+        printf '[create] .agents/playbooks/%s\n' "$base_name"
+    fi
+done
+if ! "$found_playbook"; then
+    printf 'error: no .md playbook patches found under %s\n' "$playbooks_src" >&2
+    exit 1
+fi
+
+# 2. Scaffold scripts/verify-local.sh when using the default verification entry
 need_verify_scaffold=false
 case "$verify_cmd" in
     "./scripts/verify-local.sh"|"scripts/verify-local.sh")
@@ -193,7 +212,7 @@ else
     printf '[skip] scripts/verify-local.sh (custom --verify-cmd: %s)\n' "$verify_cmd"
 fi
 
-# 2. Write or append marker-wrapped Stage Playbook section to AGENTS.md
+# 3. Write, append, or update marker-wrapped Stage Playbook section in AGENTS.md
 marker_start='<!-- stage-playbook:start -->'
 marker_end='<!-- stage-playbook:end -->'
 agents_file="$target_abs/AGENTS.md"
@@ -201,7 +220,6 @@ agents_file="$target_abs/AGENTS.md"
 render_agents_block() {
     SP_PLAYBOOK_REF="$playbook_ref" \
     SP_VERIFY_CMD="$verify_cmd" \
-    SP_RECORD_ROOT="$record_root" \
     awk '
         function replace_all(str, pat, rep,    out, pos, pat_len) {
             out = ""
@@ -230,7 +248,6 @@ render_agents_block() {
             started = 1
             line = replace_all($0, "<STAGE_PLAYBOOK_DIR>", ENVIRON["SP_PLAYBOOK_REF"])
             line = replace_all(line, "<VERIFY_CMD>", ENVIRON["SP_VERIFY_CMD"])
-            line = replace_all(line, "<RECORD_ROOT>", ENVIRON["SP_RECORD_ROOT"])
             print line
         }
         END {
@@ -246,9 +263,63 @@ if [ -d "$agents_file" ] || { [ -L "$agents_file" ] && [ ! -e "$agents_file" ]; 
     printf 'error: AGENTS.md path is not a writable regular file: %s\n' "$agents_file" >&2
     exit 1
 fi
+
 if [ -e "$agents_file" ]; then
-    if grep -Fq "$marker_start" "$agents_file" || grep -Fq "$marker_end" "$agents_file"; then
-        printf '[skip] AGENTS.md already contains Stage Playbook block\n'
+    has_start=false
+    has_end=false
+    if grep -Fq "$marker_start" "$agents_file"; then
+        has_start=true
+    fi
+    if grep -Fq "$marker_end" "$agents_file"; then
+        has_end=true
+    fi
+
+    if "$has_start" && "$has_end"; then
+        tmp_block=$(mktemp "${TMPDIR:-/tmp}/sp-block.XXXXXX")
+        tmp_existing=$(mktemp "${TMPDIR:-/tmp}/sp-exist.XXXXXX")
+        tmp_merged=$(mktemp "${TMPDIR:-/tmp}/sp-merge.XXXXXX")
+        trap 'rm -f -- "$tmp_block" "$tmp_existing" "$tmp_merged"' EXIT
+        render_agents_block > "$tmp_block"
+        awk '
+            $0 == "<!-- stage-playbook:start -->" { in_blk = 1 }
+            in_blk { print }
+            $0 == "<!-- stage-playbook:end -->" && in_blk { in_blk = 0; exit }
+        ' "$agents_file" > "$tmp_existing"
+        if cmp -s "$tmp_block" "$tmp_existing"; then
+            printf '[skip] AGENTS.md Stage Playbook block is already up to date\n'
+        elif "$dry_run"; then
+            printf '[dry-run] update Stage Playbook block in AGENTS.md\n'
+        else
+            awk -v blk_file="$tmp_block" '
+                BEGIN {
+                    while ((getline line < blk_file) > 0) {
+                        new_block = new_block line "\n"
+                    }
+                    close(blk_file)
+                    replaced = 0
+                    in_blk = 0
+                }
+                !replaced && $0 == "<!-- stage-playbook:start -->" {
+                    printf "%s", new_block
+                    in_blk = 1
+                    next
+                }
+                in_blk {
+                    if ($0 == "<!-- stage-playbook:end -->") {
+                        in_blk = 0
+                        replaced = 1
+                    }
+                    next
+                }
+                { print }
+            ' "$agents_file" > "$tmp_merged"
+            cp "$tmp_merged" "$agents_file"
+            printf '[update] AGENTS.md (updated Stage Playbook block)\n'
+        fi
+        rm -f -- "$tmp_block" "$tmp_existing" "$tmp_merged"
+        trap - EXIT
+    elif "$has_start" || "$has_end"; then
+        printf '[skip] AGENTS.md has incomplete Stage Playbook markers (preserved)\n'
     elif "$dry_run"; then
         printf '[dry-run] append Stage Playbook block to AGENTS.md\n'
     else
@@ -266,49 +337,22 @@ else
     printf '[create] AGENTS.md\n'
 fi
 
-# 3. Ensure .gitignore ignores the record root directory
-norm_record=$record_root
-while :; do
-    case "$norm_record" in
-        ./*) norm_record=${norm_record#./} ;;
-        *) break ;;
-    esac
-done
-while :; do
-    case "$norm_record" in
-        */) norm_record=${norm_record%/} ;;
-        *) break ;;
-    esac
-done
+# 4. Idempotently ensure .gitignore ignores /.audit/ and /.workflow-skills/
+gitignore_file="$target_abs/.gitignore"
+if [ -d "$gitignore_file" ] || { [ -L "$gitignore_file" ] && [ ! -e "$gitignore_file" ]; }; then
+    printf 'error: .gitignore path is not a writable regular file: %s\n' "$gitignore_file" >&2
+    exit 1
+fi
 
-ignore_pattern=""
-case "$norm_record" in
-    ""|"."|".."|../*|*/..|*/../*|/*)
-        printf '[skip] .gitignore (record-root is not a repo-relative subdirectory: %s)\n' "$record_root"
-        ;;
-    *)
-        first_seg=${norm_record%%/*}
-        if [ "$first_seg" = ".workflow-skills" ]; then
-            ignore_pattern=".workflow-skills/"
-        else
-            ignore_pattern="$norm_record/"
-        fi
-        ;;
-esac
-
-if [ -n "$ignore_pattern" ]; then
-    gitignore_file="$target_abs/.gitignore"
-    if [ -d "$gitignore_file" ] || { [ -L "$gitignore_file" ] && [ ! -e "$gitignore_file" ]; }; then
-        printf 'error: .gitignore path is not a writable regular file: %s\n' "$gitignore_file" >&2
-        exit 1
-    fi
+ensure_gitignore_dir() {
+    dir_base=$1
+    canonical="/$dir_base/"
     ignore_present=false
     if [ -f "$gitignore_file" ]; then
-        if SP_IGNORE_BASE="${ignore_pattern%/}" SP_RECORD_BASE="$norm_record" awk '
+        if SP_BASE="$dir_base" awk '
             BEGIN {
                 found = 0
-                b1 = ENVIRON["SP_IGNORE_BASE"]
-                b2 = ENVIRON["SP_RECORD_BASE"]
+                b = ENVIRON["SP_BASE"]
             }
             {
                 line = $0
@@ -318,10 +362,8 @@ if [ -n "$ignore_pattern" ]; then
                 if (line == "" || substr(line, 1, 1) == "#") {
                     next
                 }
-                if (line == b1 || line == b1 "/" || line == "/" b1 || line == "/" b1 "/" ||
-                    line == b1 "/*" || line == b1 "/**" || line == "/" b1 "/*" || line == "/" b1 "/**" ||
-                    line == b2 || line == b2 "/" || line == "/" b2 || line == "/" b2 "/" ||
-                    line == b2 "/*" || line == b2 "/**" || line == "/" b2 "/*" || line == "/" b2 "/**") {
+                if (line == b || line == b "/" || line == "/" b || line == "/" b "/" ||
+                    line == b "/*" || line == b "/**" || line == "/" b "/*" || line == "/" b "/**") {
                     found = 1
                     exit 0
                 }
@@ -335,26 +377,29 @@ if [ -n "$ignore_pattern" ]; then
     fi
 
     if "$ignore_present"; then
-        printf '[skip] .gitignore already ignores %s\n' "$ignore_pattern"
+        printf '[skip] .gitignore already ignores %s\n' "$canonical"
     elif "$dry_run"; then
         if [ -e "$gitignore_file" ]; then
-            printf '[dry-run] append %s to .gitignore\n' "$ignore_pattern"
+            printf '[dry-run] append %s to .gitignore\n' "$canonical"
         else
-            printf '[dry-run] create .gitignore with %s\n' "$ignore_pattern"
+            printf '[dry-run] create .gitignore with %s\n' "$canonical"
         fi
     else
         if [ -e "$gitignore_file" ]; then
             ensure_trailing_newline "$gitignore_file"
-            printf '%s\n' "$ignore_pattern" >> "$gitignore_file"
-            printf '[update] .gitignore (added %s)\n' "$ignore_pattern"
+            printf '%s\n' "$canonical" >> "$gitignore_file"
+            printf '[update] .gitignore (added %s)\n' "$canonical"
         else
-            printf '%s\n' "$ignore_pattern" > "$gitignore_file"
-            printf '[create] .gitignore (added %s)\n' "$ignore_pattern"
+            printf '%s\n' "$canonical" > "$gitignore_file"
+            printf '[create] .gitignore (added %s)\n' "$canonical"
         fi
     fi
-fi
+}
 
-# 4. Optionally symlink skills/stage-playbook into SKILLS_DIR
+ensure_gitignore_dir ".audit"
+ensure_gitignore_dir ".workflow-skills"
+
+# 5. Optionally symlink skills/stage-playbook into SKILLS_DIR
 if [ -n "$install_skill_dir" ]; then
     if [ "$skill_action" = "already_linked" ]; then
         printf '[skip] skill symlink already points to stage-playbook: %s\n' "$skill_dest"
@@ -367,19 +412,20 @@ if [ -n "$install_skill_dir" ]; then
     fi
 fi
 
-# 5. Non-intrusive read-only check of pinned upstream skills
+# 6. Non-intrusive read-only checks
 if "$playbook_root/scripts/fetch-skills.sh" --check >/dev/null 2>&1; then
     printf '[check] pinned upstream skills: OK\n'
 else
     printf '[warn] pinned upstream skills are not ready; run: %s/scripts/fetch-skills.sh\n' "$playbook_ref"
 fi
 
-# 6. Concise next steps
+# 7. Concise next steps
 printf '\nNext steps:\n'
 if "$need_verify_scaffold"; then
     printf '  1. Edit scripts/verify-local.sh to add your project lint/test steps, then run: %s\n' "$verify_cmd"
 else
     printf '  1. Confirm your local verification command passes: %s\n' "$verify_cmd"
 fi
-printf '  2. Ensure STAGE_PLAYBOOK_DIR points to your local stage-playbook checkout (or keep the stage-playbook skill symlink).\n'
-printf '  3. Start your first task with stage-playbook (feature: design -> plan -> implement -> verify -> deliver; bug_fix: diagnose -> plan -> fix -> verify -> deliver).\n'
+printf '  2. Review .agents/playbooks/*.md and verify anchors: %s/scripts/check-playbooks.py --root .\n' "$playbook_ref"
+printf '  3. Ensure STAGE_PLAYBOOK_DIR points to your local stage-playbook checkout (or keep the stage-playbook skill symlink).\n'
+printf '  4. Start your next task with stage-playbook (routes into poteto-mode + .agents/playbooks/ patches, stops at local_ready before push/PR).\n'

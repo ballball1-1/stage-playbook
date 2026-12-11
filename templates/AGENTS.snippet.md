@@ -1,10 +1,9 @@
 # Stage Playbook 跨仓库接入片段
 
-将以下内容复制到业务仓库的 `AGENTS.md` 或 `CLAUDE.md` 中，并替换 3 个占位符：
+将以下内容复制到业务仓库的 `AGENTS.md` 或 `CLAUDE.md` 中，并替换 2 个占位符（推荐直接用 `$STAGE_PLAYBOOK_DIR/scripts/init-repo.sh --target .` 自动生成）：
 
-- `<STAGE_PLAYBOOK_DIR>`：本机 Stage Playbook 仓库路径（若已设置环境变量 `STAGE_PLAYBOOK_DIR`，可直接使用 `$STAGE_PLAYBOOK_DIR`）
-- `<VERIFY_CMD>`：本仓库的单命令确定性本地验证入口（可复制 Stage Playbook 的 `templates/verify-local.template.sh` 改造成 `./scripts/verify-local.sh`）
-- `<RECORD_ROOT>`：阶段快照留档根目录（建议 `.workflow-skills/runs`，并确保加入本仓库 `.gitignore`）
+- `<STAGE_PLAYBOOK_DIR>`：本机 Stage Playbook 仓库路径（若已设置环境变量 `STAGE_PLAYBOOK_DIR`，保留 `$STAGE_PLAYBOOK_DIR` 即可，勿写入个人本机绝对路径）
+- `<VERIFY_CMD>`：本仓库的单命令确定性本地验证入口（默认 `./scripts/verify-local.sh`）
 
 ---
 
@@ -16,18 +15,16 @@
 <VERIFY_CMD>
 ```
 
-## Stage Playbook 阶段工作流
+## Stage Playbook 工作流（poteto-mode + 团队补丁）
 
-开发功能（`feature`：`design → plan → implement → verify → deliver`）与修复缺陷（`bug_fix`：`diagnose → plan → fix → verify → deliver`）优先遵循已安装的 `stage-playbook` Skill；若当前 Agent 未加载该 Skill，直接调用：
+功能开发、缺陷修复、代码重构与开 PR 优先通过已安装的 `stage-playbook` Skill 进入固定版本的 `poteto-mode` 主流程，并叠加本仓 `.agents/playbooks/` 下的 4 份原生 `extends` 团队补丁（`feature.md`、`bug-fix.md`、`refactoring.md`、`opening-a-pr.md`）：
 
-- 阶段 CLI：`<STAGE_PLAYBOOK_DIR>/scripts/workflow_stage.py`
-- 依赖自检：`<STAGE_PLAYBOOK_DIR>/scripts/fetch-skills.sh --check`
-- 跨仓库参数：全程传 `--record-dir <RECORD_ROOT>/<task-slug>`；在候选相关步骤（`next-input --candidate-file`、`finish implement`/`fix`、`enter`/`finish verify`、`enter`/`finish deliver`）附带 `--base-dir .` 与 `--verify-candidate` 锁定本仓文件指纹。
-- 风险标签按需启用：常规任务传 `"risks": []` 走单线最短路径；按需使用 `multi_perspective_consensus`、`security_sensitive`、`performance_optimization`、`pr_review_prep`、`code_cleanup`。
-- 回退与交付提速：首轮 `verify` 触发局部回退后，二轮在全量 `<VERIFY_CMD>` 通过后对阻塞项与修复差量做定向独立复核；`verify` 通过且代码未变时，`deliver` 复用同一候选指纹的验收证据。
+- 依赖预检：`<STAGE_PLAYBOOK_DIR>/scripts/fetch-skills.sh --check`
+- 补丁锚点与 Skill 校验：`<STAGE_PLAYBOOK_DIR>/scripts/check-playbooks.py --root .`
+- 过程留痕与原型：任务清单 `.audit/<slug>.todo.md`、决策轨迹 `.audit/<slug>.tsv` 与一次性原型 `.audit/prototypes/` 均落盘于已被 `.gitignore` 忽略的 `.audit/` 目录，可用 `<STAGE_PLAYBOOK_DIR>/scripts/dashboard.py` 本地只读预览。
 
 ## 自治边界与不可逆动作审批门禁
 
-- **可逆操作（默认自治）**：读取代码与日志、修改工作树文件、运行 `<VERIFY_CMD>` 与相关测试、向被 `.gitignore` 忽略的 `<RECORD_ROOT>` 写入阶段留档、在验证全绿后创建聚焦的本地 Git 提交。
-- **不可逆操作（必须先获人类显式授权）**：`git push`、强推或改写已推送历史、删除远端分支、创建/修改/合并 PR、发布版本或线上部署、执行 `git reset --hard` / `git clean -fd` 等破坏性丢弃。
-- 未获显式授权时，`deliver` 阶段默认止于 `status: "local_ready"`，在 `delivery_record.pending_authorizations` 中列出待授权动作，严禁将 `<RECORD_ROOT>` 或凭据/本机路径提交到仓库。
+- **可逆操作（默认自治）**：读取代码与日志、编辑受版本控制文件、在 `.audit/prototypes/` 做一次性原型、运行 `<VERIFY_CMD>` 与相关测试、记录 `.audit/` 清单与轨迹、在验证全绿后创建聚焦的本地 Git 提交。
+- **不可逆操作（必须先获人类显式授权）**：`git push`、强推或改写已推送历史、删除远端分支、`gh pr create` / 修改 / 合并 PR、打正式发布标签或线上部署、执行 `git reset --hard` / `git clean -fd` 等破坏性丢弃。
+- 未获显式授权时，所有任务默认停在 `local_ready`（提交整洁、`<VERIFY_CMD>` 全绿、40 行内 PR 导读备好），严禁将 `.audit/`、`.workflow-skills/`、本机路径或凭据提交到仓库。

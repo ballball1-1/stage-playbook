@@ -24,12 +24,12 @@ jobs:
       - name: Check shell script syntax
         run: |
           sh -n scripts/fetch-skills.sh
+          sh -n scripts/init-repo.sh
           sh -n scripts/verify-local.sh
+          sh -n templates/verify-local.template.sh
 
-      - name: Validate config and run offline audit without Skill checkouts
-        run: |
-          ./scripts/workflow_stage.py validate
-          python3 -B workflow-experiment/audit.py
+      - name: Offline playbook syntax check without Skill checkouts
+        run: ./scripts/check-playbooks.py --offline --no-user-config
 
       - name: Fetch pinned upstream Skills over HTTPS
         run: ./scripts/fetch-skills.sh

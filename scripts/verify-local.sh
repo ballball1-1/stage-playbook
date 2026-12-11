@@ -40,9 +40,6 @@ check_sh_syntax() {
         sh -n "$project/templates/verify-local.template.sh"
 }
 
-check_validate_skills() {
-    "$project/scripts/workflow_stage.py" validate-skills --no-user-config >/dev/null
-}
 check_git_diff() {
     git -C "$project" diff --check &&
         git -C "$project" diff --cached --check
@@ -131,15 +128,12 @@ PY
 total_start=$(now_ms)
 
 run_step "sh-syntax" check_sh_syntax
-run_step "validate-config" "$project/scripts/workflow_stage.py" validate --no-user-config
 run_step "fetch-skills-check" "$project/scripts/fetch-skills.sh" --check
-run_step "validate-skills" check_validate_skills
-run_step "check-workflow" python3 -B "$project/scripts/check-workflow.py"
-run_step "audit-offline" python3 -B "$project/workflow-experiment/audit.py"
-run_step "audit-skills" python3 -B "$project/workflow-experiment/audit.py" --check-skills
+run_step "check-playbooks" "$project/scripts/check-playbooks.py" --no-user-config
+run_step "test-playbook" python3 -B "$project/scripts/test-playbook.py"
 run_step "git-diff-check" check_git_diff
 run_step "privacy-scan" check_privacy_scan
 
 total_end=$(now_ms)
 total_elapsed=$(fmt_ms "$total_start" "$total_end")
-printf 'ALL PASS (9/9) total=%ss\n' "$total_elapsed"
+printf 'ALL PASS (6/6) total=%ss\n' "$total_elapsed"
