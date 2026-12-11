@@ -14,15 +14,15 @@ Stage Playbook 是一套面向多编码 Agent（Claude Code、Codex、Antigravit
 
 前置依赖：Python 3.9+（仅用标准库）、POSIX `sh` 与 Git（无需 Node、Ruby 或任何第三方包）。
 
-### 第 1 步：获取 Stage Playbook 与 3 套固定上游 Skill
+### 第 1 步：按固定版本 `v0.3.0` 获取 Stage Playbook 与 3 套固定上游 Skill
 
 ```sh
-git clone https://github.com/ballball1-1/stage-playbook.git ~/stage-playbook
+git clone --branch v0.3.0 https://github.com/ballball1-1/stage-playbook.git ~/stage-playbook
 cd ~/stage-playbook && ./scripts/fetch-skills.sh
 export STAGE_PLAYBOOK_DIR=~/stage-playbook   # 建议写入 ~/.zshrc 或 ~/.bashrc
 ```
 
-如需查阅历史五阶段状态机版本，可单独检出 `v0.2.0` tag（`git clone --branch v0.2.0 ...`）。日常只需运行 `./scripts/fetch-skills.sh --check` 与 `./scripts/check-playbooks.py` 即可在 1 秒内离线核验依赖与补丁锚点。
+团队统一按发布 tag（如 `v0.3.0`）锁定版本，确保全员使用一致的补丁剧本与固定上游 Skill；后续升级时在 `~/stage-playbook` 切到新 tag 再运行 `./scripts/fetch-skills.sh --check` 与 `./scripts/check-playbooks.py` 核验（若上游固定提交有变更，补跑 `./scripts/fetch-skills.sh` 同步）。如需查阅历史五阶段状态机版本，可单独检出已归档的 `v0.2.0` tag。
 
 ### 第 2 步：一条命令把团队补丁与快验骨架接入业务仓
 
