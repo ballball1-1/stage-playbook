@@ -1,0 +1,9 @@
+---
+extends: opening-a-pr
+when: Preparing commits, verification evidence, PR briefing, and explicit release/push approval before publishing changes.
+---
+
+# Opening a PR (Stage Playbook Team Patch)
+
+- **In** "Body: a one-minute briefing under 40 lines" `## Verification` 段必须附确切执行的本地验证命令（如 `./scripts/verify-local.sh`）、精确通过项数与耗时；若变更涉及生产放量或破坏性废弃迁移，分别按 `addyosmani/shipping-and-launch` 或 `addyosmani/deprecation-and-migration` 补附上线或迁移核对项。
+- **Before** "Open PRs ready, through the run's PR tool" 强制停在 `local_ready` 状态并向用户汇报：确认工作树干净、提交整洁、`./scripts/verify-local.sh` 全绿且 40 行内 PR 导读已备好。未获用户在当前会话中的显式授权，严禁执行 `git push`、`gh pr create`、`gh pr merge`、推送 tag 或删除远端分支。
