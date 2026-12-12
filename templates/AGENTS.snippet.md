@@ -15,13 +15,13 @@
 <VERIFY_CMD>
 ```
 
-## Stage Playbook 工作流（poteto-mode + 团队补丁）
+## Stage Playbook 工作流（poteto-mode + 5 份团队标准剧本）
 
-功能开发、缺陷修复、代码重构与开 PR 优先通过已安装的 `stage-playbook` Skill 进入固定版本的 `poteto-mode` 主流程，并叠加本仓 `.agents/playbooks/` 下的 4 份原生 `extends` 团队补丁（`feature.md`、`bug-fix.md`、`refactoring.md`、`opening-a-pr.md`）：
+需求定焦、功能开发、缺陷修复、代码重构与开 PR 优先通过已安装的 `stage-playbook` Skill 进入固定版本的 `poteto-mode` 主流程，并叠加本仓 `.agents/playbooks/` 下的 5 份团队标准剧本（模糊需求先过独立起手剧本 `shape.md` 定焦并分流；清晰任务直接叠加 4 份原生 `extends` 补丁 `feature.md`、`bug-fix.md`、`refactoring.md`、`opening-a-pr.md`）：
 
 - 依赖预检：`<STAGE_PLAYBOOK_DIR>/scripts/fetch-skills.sh --check`
-- 补丁锚点与 Skill 校验：`<STAGE_PLAYBOOK_DIR>/scripts/check-playbooks.py --root .`
-- 过程留痕与原型：任务清单 `.audit/<slug>.todo.md`、决策轨迹 `.audit/<slug>.tsv` 与一次性原型 `.audit/prototypes/` 均落盘于已被 `.gitignore` 忽略的 `.audit/` 目录，可用 `<STAGE_PLAYBOOK_DIR>/scripts/dashboard.py` 本地只读预览。
+- 剧本与 Skill 校验：`<STAGE_PLAYBOOK_DIR>/scripts/check-playbooks.py --root .`
+- 过程留痕与原型：任务清单 `.audit/<slug>.todo.md`、决策轨迹 `.audit/<slug>.tsv`、按需交接定焦卡 `.audit/<slug>.shape.md` 与一次性原型 `.audit/prototypes/` 均落盘于已被 `.gitignore` 忽略的 `.audit/` 目录，可用 `<STAGE_PLAYBOOK_DIR>/scripts/dashboard.py` 本地只读预览。
 
 ## 自治边界与不可逆动作审批门禁
 

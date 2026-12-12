@@ -50,14 +50,74 @@ class TestCheckPlaybooks(unittest.TestCase):
         self.assertEqual(res_full.returncode, 0, res_full.stderr)
         payload = json.loads(res_full.stdout)
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["playbooks_checked"], 4)
+        self.assertEqual(payload["playbooks_checked"], 5)
         self.assertIn("addyosmani/api-and-interface-design", payload["referenced_skills"])
         self.assertIn("mattpocock/code-review", payload["referenced_skills"])
         self.assertIn("pstack/blast-radius", payload["referenced_skills"])
 
         res_offline = run_check_playbooks(["--offline", "--no-user-config"])
         self.assertEqual(res_offline.returncode, 0, res_offline.stderr)
-        self.assertIn("offline syntax", res_offline.stdout)
+        self.assertIn("5 playbooks, offline syntax", res_offline.stdout)
+
+    def test_standalone_playbook_validation_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pb_dir = Path(tmp) / "playbooks"
+            pb_dir.mkdir()
+
+            # 1. Valid standalone playbook (empty extends, valid when, valid bundled playbook ref)
+            (pb_dir / "shape.md").write_text(
+                "---\n"
+                "extends:\n"
+                "when: Starting from a fuzzy idea before choosing the next playbook.\n"
+                "---\n\n"
+                "# Shape\n\n"
+                "1. Explore quietly, then route to `playbooks/prototype.md` or `playbooks/feature.md`.\n",
+                encoding="utf-8",
+            )
+            res_full = run_check_playbooks(["--playbooks-dir", str(pb_dir), "--no-user-config", "--json"])
+            self.assertEqual(res_full.returncode, 0, res_full.stderr)
+            self.assertEqual(json.loads(res_full.stdout)["playbooks_checked"], 1)
+
+            res_off = run_check_playbooks(["--playbooks-dir", str(pb_dir), "--offline", "--no-user-config"])
+            self.assertEqual(res_off.returncode, 0, res_off.stderr)
+
+            # 2. Standalone playbook missing when: fails in full and offline modes
+            (pb_dir / "shape.md").write_text("---\nextends:\n---\n\n# Shape\n", encoding="utf-8")
+            for extra in ([], ["--offline"]):
+                res = run_check_playbooks(["--playbooks-dir", str(pb_dir), "--no-user-config", *extra])
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn('needs a "when:" line', res.stderr)
+
+            # 3. Standalone playbook with dangling anchor fails in both full and offline modes
+            (pb_dir / "shape.md").write_text(
+                '---\nextends:\nwhen: Testing dangling anchor.\n---\n\n'
+                '- **Before** "Write the throughput checkpoint as four todo items." Misplaced patch.\n',
+                encoding="utf-8",
+            )
+            for extra in ([], ["--offline"]):
+                res = run_check_playbooks(["--playbooks-dir", str(pb_dir), "--no-user-config", *extra])
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn('no "extends:" target', res.stderr)
+
+            # 4. Standalone playbook referencing nonexistent bundled playbook fails in full mode
+            (pb_dir / "shape.md").write_text(
+                "---\nextends:\nwhen: Testing bad bundled playbook ref.\n---\n\n"
+                "Route to `playbooks/does-not-exist.md`.\n",
+                encoding="utf-8",
+            )
+            res = run_check_playbooks(["--playbooks-dir", str(pb_dir), "--no-user-config"])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("playbooks/does-not-exist.md", res.stderr)
+
+            # 5. Standalone playbook referencing nonexistent upstream skill fails in full mode
+            (pb_dir / "shape.md").write_text(
+                "---\nextends:\nwhen: Testing bad skill ref.\n---\n\n"
+                "Load `pstack/nonexistent-shape-skill`.\n",
+                encoding="utf-8",
+            )
+            res = run_check_playbooks(["--playbooks-dir", str(pb_dir), "--no-user-config"])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("pstack/nonexistent-shape-skill", res.stderr)
 
     def test_negative_playbook_validation_cases(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,7 +211,16 @@ class TestCheckPlaybooks(unittest.TestCase):
                                         "interaction_mode": "readonly_parallel",
                                     },
                                 ]
-                            }
+                            },
+                            "shape": {
+                                "readonly_consult": [
+                                    {
+                                        "id": "shape_second_opinion",
+                                        "skill": "team/custom",
+                                        "interaction_mode": "readonly_parallel",
+                                    }
+                                ]
+                            },
                         },
                     }
                 ),
@@ -259,7 +328,7 @@ class TestInitRepo(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stderr)
 
-            for name in ("feature.md", "bug-fix.md", "refactoring.md", "opening-a-pr.md"):
+            for name in ("shape.md", "feature.md", "bug-fix.md", "refactoring.md", "opening-a-pr.md"):
                 self.assertTrue((target / ".agents" / "playbooks" / name).is_file(), name)
 
             verify_sh = target / "scripts" / "verify-local.sh"
@@ -271,6 +340,7 @@ class TestInitRepo(unittest.TestCase):
             self.assertIn("<!-- stage-playbook:end -->", agents_text)
             self.assertIn("poteto-mode", agents_text)
             self.assertIn(".agents/playbooks/", agents_text)
+            self.assertIn("shape.md", agents_text)
 
             gitignore_lines = (target / ".gitignore").read_text(encoding="utf-8").splitlines()
             self.assertIn("/.audit/", gitignore_lines)
@@ -285,6 +355,7 @@ class TestInitRepo(unittest.TestCase):
                 "AGENTS.md",
                 ".gitignore",
                 "scripts/verify-local.sh",
+                ".agents/playbooks/shape.md",
                 ".agents/playbooks/feature.md",
                 ".agents/playbooks/bug-fix.md",
                 ".agents/playbooks/refactoring.md",
@@ -439,6 +510,49 @@ class TestDashboard(unittest.TestCase):
             )
             self.assertEqual(res_empty.returncode, 0, res_empty.stderr)
             self.assertTrue(empty_html.is_file())
+
+    def test_shape_md_discovery_and_sanitization(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_dir = root / "sample-repo"
+            audit_dir = repo_dir / ".audit"
+            audit_dir.mkdir(parents=True)
+            (audit_dir / "fuzzy-idea.shape.md").write_text(
+                f"## 起手定焦卡：模糊想法\n- 来源：{repo_dir}/secret 与 {repo_dir.resolve()}/notes </script><img src=x onerror=alert(1)>\n",
+                encoding="utf-8",
+            )
+            (audit_dir / "paired-task.shape.md").write_text(
+                "# Paired Brief\n- 下一跳：prototype\n",
+                encoding="utf-8",
+            )
+            (audit_dir / "paired-task.todo.md").write_text(
+                "# Paired Task\n- [x] Shape done\n- [ ] Prototype\n",
+                encoding="utf-8",
+            )
+
+            snap = dash.scan_audit_snapshot([audit_dir], mode="static")
+            self.assertEqual(snap["counts"]["total"], 2)
+            self.assertEqual(snap["counts"]["pending"], 1)
+            self.assertEqual(snap["counts"]["in_progress"], 1)
+
+            fuzzy = snap["details_by_id"]["fuzzy-idea"]
+            self.assertTrue(fuzzy["has_shape"])
+            self.assertFalse(fuzzy["has_todo"])
+            self.assertEqual(fuzzy["title"], "起手定焦卡：模糊想法")
+            self.assertNotIn(str(repo_dir), fuzzy["shape_content"])
+            self.assertNotIn(str(repo_dir.resolve()), fuzzy["shape_content"])
+
+            paired = snap["details_by_id"]["paired-task"]
+            self.assertTrue(paired["has_shape"])
+            self.assertTrue(paired["has_todo"])
+            self.assertEqual(paired["title"], "Paired Task")
+            self.assertIn("prototype", paired["shape_content"])
+
+            html = dash.render_dashboard_html(snap)
+            self.assertNotIn(str(repo_dir), html)
+            self.assertNotIn(str(repo_dir.resolve()), html)
+            self.assertNotIn("</script><img", html)
+            self.assertIn("\\u003c/script\\u003e\\u003cimg", html)
 
     def test_http_readonly_security_and_traversal(self):
         with tempfile.TemporaryDirectory() as tmp:

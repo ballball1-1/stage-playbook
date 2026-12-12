@@ -186,8 +186,36 @@ def parse_tsv_file(path, sensitive_paths, source_label):
     }
 
 
-def compute_task_status(todo_data, tsv_data):
-    if (todo_data and todo_data.get("error")) or (tsv_data and tsv_data.get("error")):
+def parse_shape_file(path, sensitive_paths, source_label):
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return {
+            "error": sanitize_text_paths(str(exc), sensitive_paths, source_label),
+            "title": None,
+            "content": "",
+        }
+
+    title = None
+    for line in raw.splitlines():
+        heading = HEADING_RE.match(line.strip())
+        if heading:
+            title = sanitize_text_paths(heading.group(1).strip(), sensitive_paths, source_label)
+            break
+
+    return {
+        "error": None,
+        "title": title,
+        "content": sanitize_text_paths(raw.strip(), sensitive_paths, source_label),
+    }
+
+
+def compute_task_status(todo_data, tsv_data, shape_data=None):
+    if (
+        (todo_data and todo_data.get("error"))
+        or (tsv_data and tsv_data.get("error"))
+        or (shape_data and shape_data.get("error"))
+    ):
         return "error"
     if todo_data:
         counts = todo_data["counts"]
@@ -279,7 +307,7 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
         seen_roots.add(real_root)
 
         r_label = root_display_label(audit_dir)
-        sensitive = [audit_dir, real_root, audit_dir.resolve().parent]
+        sensitive = [audit_dir, real_root, audit_dir.parent, audit_dir.resolve().parent]
         slug_map = {}
 
         try:
@@ -303,6 +331,9 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
             elif name.endswith(".tsv"):
                 slug = name[: -len(".tsv")] or "decisions"
                 slug_map.setdefault(slug, {})["tsv"] = Path(entry.path)
+            elif name.endswith(".shape.md"):
+                slug = name[: -len(".shape.md")] or "shape"
+                slug_map.setdefault(slug, {})["shape"] = Path(entry.path)
 
         for slug in sorted(slug_map.keys()):
             files = slug_map[slug]
@@ -313,6 +344,7 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
                     "source_label": f"{r_label}/{slug}" if multi_root else slug,
                     "todo_path": files.get("todo"),
                     "tsv_path": files.get("tsv"),
+                    "shape_path": files.get("shape"),
                     "sensitive_paths": sensitive,
                 }
             )
@@ -361,8 +393,13 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
             if item["tsv_path"]
             else None
         )
+        shape_data = (
+            parse_shape_file(item["shape_path"], item["sensitive_paths"], item["source_label"])
+            if item["shape_path"]
+            else None
+        )
 
-        status = compute_task_status(todo_data, tsv_data)
+        status = compute_task_status(todo_data, tsv_data, shape_data)
         todo_counts = (
             todo_data["counts"]
             if todo_data
@@ -380,6 +417,7 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
             for ts in (
                 iso_mtime(item["todo_path"]) if item["todo_path"] else None,
                 iso_mtime(item["tsv_path"]) if item["tsv_path"] else None,
+                iso_mtime(item["shape_path"]) if item["shape_path"] else None,
             )
             if ts
         ]
@@ -402,7 +440,11 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
                     "result": last_row.get("result", ""),
                 }
 
-        title = (todo_data.get("title") if todo_data else None) or display_name
+        title = (
+            (todo_data.get("title") if todo_data else None)
+            or (shape_data.get("title") if shape_data else None)
+            or display_name
+        )
         card = {
             "id": task_id,
             "slug": item["slug"],
@@ -412,6 +454,7 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
             "status": status,
             "has_todo": item["todo_path"] is not None,
             "has_tsv": item["tsv_path"] is not None,
+            "has_shape": item["shape_path"] is not None,
             "todo_counts": todo_counts,
             "progress_pct": progress_pct,
             "decisions_count": decisions_count,
@@ -420,10 +463,12 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
             "latest_decision": latest_decision,
             "updated_at": updated_at,
             "error": (todo_data.get("error") if todo_data else None)
-            or (tsv_data.get("error") if tsv_data else None),
+            or (tsv_data.get("error") if tsv_data else None)
+            or (shape_data.get("error") if shape_data else None),
         }
         detail = {
             **card,
+            "shape_content": shape_data["content"] if shape_data else "",
             "todo_items": todo_data["items"] if todo_data else [],
             "tsv_columns": tsv_data["columns"] if tsv_data else list(CANONICAL_TSV_COLUMNS),
             "tsv_rows": tsv_data["rows"] if tsv_data else [],
@@ -545,6 +590,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   .todo-tag.skipped { color: var(--amber); background: var(--amber-bg); }
   .todo-tag.pending { color: var(--slate); background: var(--slate-bg); }
   .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 7px; }
+  .shape-box { margin: 0 0 14px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 7px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th, td { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
   th { background: var(--subtle); font-weight: 600; color: var(--text-2); }
@@ -738,6 +784,11 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       return pane;
     }
 
+    if (detail.has_shape) {
+      pane.appendChild(el("h3", null, "起手定焦卡 (" + detail.slug + ".shape.md)"));
+      pane.appendChild(el("pre", { className: "shape-box" }, detail.shape_content || "定焦卡为空"));
+    }
+
     if (detail.has_todo) {
       pane.appendChild(el("h3", null, "执行清单 (" + detail.slug + ".todo.md)"));
       if (detail.todo_items.length === 0) {
@@ -802,7 +853,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
     if (visible.length === 0) {
       const msg = allTasks.length === 0
-        ? "当前 .audit/ 目录暂无任务清单或决策日志（运行 poteto-mode 任务后将自动显示 <slug>.todo.md 与 <slug>.tsv）。"
+        ? "当前 .audit/ 目录暂无任务清单、起手定焦卡或决策日志（运行 poteto-mode 任务后将自动显示 <slug>.shape.md、<slug>.todo.md 与 <slug>.tsv）。"
         : "没有匹配当前筛选条件的任务。";
       list.appendChild(el("div", { className: "empty" }, msg));
       return;
@@ -817,6 +868,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       titleRow.appendChild(el("span", { className: "badge " + task.status }, STATUS_LABELS[task.status] || task.status));
       if (task.name !== task.title) {
         titleRow.appendChild(el("span", { className: "badge neutral" }, task.name));
+      }
+      if (task.has_shape) {
+        titleRow.appendChild(el("span", { className: "badge neutral" }, "shape"));
       }
       header.appendChild(titleRow);
 
@@ -855,7 +909,10 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         main.appendChild(pw);
       } else {
         const pm = el("div", { className: "progress-meta" });
-        pm.appendChild(el("span", null, "决策轨迹 " + task.decisions_count + " 条"));
+        if (task.has_shape) pm.appendChild(el("span", null, "含起手定焦卡"));
+        if (task.decisions_count > 0 || !task.has_shape) {
+          pm.appendChild(el("span", null, "决策轨迹 " + task.decisions_count + " 条"));
+        }
         if (task.updated_at) pm.appendChild(el("span", { className: "mono" }, task.updated_at));
         main.appendChild(pm);
       }
@@ -1101,7 +1158,7 @@ def build_arg_parser():
         prog="dashboard.py",
         description=(
             "Zero-dependency local .audit/ visual dashboard for Stage Playbook. "
-            "Scans poteto-mode <slug>.todo.md checklists, <slug>.tsv decision trails, and .audit/prototypes/."
+            "Scans poteto-mode <slug>.shape.md briefs, <slug>.todo.md checklists, <slug>.tsv decision trails, and .audit/prototypes/."
         ),
     )
     parser.add_argument(

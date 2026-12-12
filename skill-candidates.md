@@ -16,7 +16,7 @@ Stage Playbook 当前采用「**`pstack` 唯一主骨架 + `addyosmani` / `mattp
 
 ## 2. 团队补丁引入的领域 Skill（`addyosmani` & `mattpocock`）
 
-以下 8 项领域清单在 4 份 [`.agents/playbooks/`](.agents/playbooks/) 补丁中按风险条件加载，填补 `pstack` 主骨架中未专门展开的领域核对盲区：
+以下 8 项领域清单在 4 份 [`.agents/playbooks/`](.agents/playbooks/) 原生 `extends` 补丁中按风险条件加载，填补 `pstack` 主骨架中未专门展开的领域核对盲区（第 5 份标准剧本 `shape.md` 为独立模糊需求起手剧本，不额外绑定外部领域 Skill）：
 
 | 补丁 Skill | 上游与固定提交 | 触发补丁与场景 |
 | --- | --- | --- |
