@@ -1,11 +1,11 @@
 ---
 name: stage-playbook
-description: 以固定版本的 pstack poteto-mode 为唯一主心智入口，叠加目标仓 .agents/playbooks/ 原生 extends 团队补丁与确定性本地校验（scripts/check-playbooks.py、verify-local.sh、dashboard.py），规范功能开发、缺陷修复、代码重构与开 PR 交付（未获显式授权强制停在 local_ready）。
+description: 以固定版本的 pstack poteto-mode 为唯一主心智入口，叠加目标仓 .agents/playbooks/ 下的 5 份团队标准剧本（模糊需求起手 shape.md + 4 份原生 extends 补丁）与确定性本地校验（scripts/check-playbooks.py、verify-local.sh、dashboard.py），规范需求定焦、功能开发、缺陷修复、代码重构与开 PR 交付（未获显式授权强制停在 local_ready）。
 ---
 
 # Stage Playbook 引导入口
 
-本 Skill 是面向多编码 Agent（Claude Code、Codex、Antigravity、Cursor、Pi 等）的薄引导壳：零硬编码定位本地 Stage Playbook 仓库，校验依赖与补丁锚点后，直接交由固定检出的 `poteto-mode` 主流程与目标仓 `.agents/playbooks/*.md` 团队补丁驱动执行。
+本 Skill 是面向多编码 Agent（Claude Code、Codex、Antigravity、Cursor、Pi 等）的薄引导壳：零硬编码定位本地 Stage Playbook 仓库，校验依赖与剧本锚点后，直接交由固定检出的 `poteto-mode` 主流程与目标仓 `.agents/playbooks/*.md` 5 份团队标准剧本驱动执行。
 
 ## 1. 定位 Stage Playbook 仓库（零硬编码）
 
@@ -58,12 +58,12 @@ resolve_playbook_dir() {
 预检通过后按顺序读取并执行：
 
 1. **读取主入口**：阅读固定检出的 `"$PLAYBOOK_DIR/.workflow-skills/pstack-claude/plugins/pstack/skills/poteto-mode/SKILL.md"`，并按当前运行宿主读取对应平台映射（如 `references/agy-tools.md`、`references/codex-tools.md`、`references/pi-tools.md` 等）。
-2. **匹配剧本并叠加补丁**：按任务类型匹配上游剧本（`feature`、`bug-fix`、`refactoring`、`opening-a-pr` 等），同时读取目标仓 `.agents/playbooks/<name>.md`（以及本机可选的 `~/.agents/playbooks/`，个人补丁先于项目补丁生效）。
+2. **匹配剧本并叠加补丁**：问题、约束、验收或下一跳尚未明晰的模糊需求，先按目标仓独立起手剧本 `.agents/playbooks/shape.md` 静默摸底（含必要外部事实检索）并在严格最多 1 轮提问内产出半页起手定焦卡后确定性分流；需求已清晰时直接匹配上游剧本（`feature`、`bug-fix`、`refactoring`、`opening-a-pr` 等），同时读取目标仓 `.agents/playbooks/<name>.md`（以及本机可选的 `~/.agents/playbooks/`，个人补丁先于项目补丁生效）。
 3. **按需加载补丁 Skill**：补丁中引用的领域清单位于固定上游：
    - `addyosmani/*` → `$PLAYBOOK_DIR/.workflow-skills/addyosmani-agent-skills/skills/<name>/SKILL.md`
    - `mattpocock/*` → `$PLAYBOOK_DIR/.workflow-skills/mattpocock-skills/skills/*/<name>/SKILL.md`
    - `pstack/*` → `$PLAYBOOK_DIR/.workflow-skills/pstack-claude/plugins/pstack/skills/<name>/SKILL.md`
-4. **过程留痕落 `.audit/`**：无内置任务列表工具或多会话并发时，将清单写入 `.audit/<slug>.todo.md`、长任务决策轨迹写入 `.audit/<slug>.tsv`、一次性原型放在 `.audit/prototypes/`（已由 `.gitignore` 忽略，严禁提交）。
+4. **过程留痕落 `.audit/`**：无内置任务列表工具或多会话并发时，将清单写入 `.audit/<slug>.todo.md`、长任务决策轨迹写入 `.audit/<slug>.tsv`、一次性原型放在 `.audit/prototypes/`；`shape.md` 产出的定焦卡默认留在对话中，仅在进入 `prototype`、`multi-phase-plan` 或需要长任务/跨会话交接时落盘 `.audit/<slug>.shape.md`（均已由 `.gitignore` 忽略，严禁提交）。
 
 ## 4. 可选个人跨引擎覆盖与本地看板
 

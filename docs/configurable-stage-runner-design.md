@@ -5,7 +5,7 @@
 
 ## 1. 背景与分层定位
 
-Stage Playbook 切至路线 A 后，团队共享规则收敛为固定版本的 `pstack/poteto-mode` 与 4 份受版本控制的原生 `extends` 补丁（[`.agents/playbooks/`](../.agents/playbooks/)）。不同开发者在个人机器上仍会有跨引擎与多模型偏好——例如编码切片用 `codex + gpt`，复杂缺陷与评审用 `claude + opus`，需求追问或只读第二意见用 `pi + gemini`。
+Stage Playbook 切至路线 A 后，团队共享规则收敛为固定版本的 `pstack/poteto-mode` 与 5 份受版本控制的团队标准剧本（[`.agents/playbooks/`](../.agents/playbooks/)：独立模糊需求起手剧本 `shape.md` + 4 份原生 `extends` 补丁）。不同开发者在个人机器上仍会有跨引擎与多模型偏好——例如编码切片用 `codex + gpt`，复杂缺陷与评审用 `claude + opus`，需求追问或只读第二意见用 `pi + gemini`。
 
 为了不把个人偏好写进团队仓库，同时不重造一套桌面 ADE，继续坚持两层职责边界：
 
@@ -110,5 +110,5 @@ Stage Playbook 切至路线 A 后，团队共享规则收敛为固定版本的 `
 | --- | --- | --- | --- |
 | **D1** | 默认是否自动读取 `~/.stage-playbook.json`？ | **采纳自动发现 + 显式隔离**：`--user-config` > `$STAGE_PLAYBOOK_USER_CONFIG` > `~/.stage-playbook.json`，并提供 `--no-user-config` | `check-playbooks.py` 支持完整优先级；`verify-local.sh`、`test-playbook.py` 与 CI 强制 `--no-user-config` 隔离（同时隔离 `~/.agents/playbooks/`） |
 | **D2** | 个人覆盖是否允许削弱团队条件护栏？ | **严禁削弱，只做叠加与角色路由** | 团队护栏固化在 `.agents/playbooks/*.md`；个人 `~/.stage-playbook.json` 只能配 `roles`、`extra_skills` 与 `readonly_consult`，不得覆盖团队锚点与 `local_ready` 红线 |
-| **D3** | 本地看板如何呈现过程留痕？ | **零依赖只读看板直接消费原生留痕** | `scripts/dashboard.py` 直接扫描 `.audit/` 下的 `<slug>.todo.md`、`<slug>.tsv` 与 `.audit/prototypes/`，支持只读 HTTP 实时刷新与 `--export-html` 离线导出 |
+| **D3** | 本地看板如何呈现过程留痕？ | **零依赖只读看板直接消费原生留痕** | `scripts/dashboard.py` 直接扫描 `.audit/` 下的 `<slug>.shape.md`、`<slug>.todo.md`、`<slug>.tsv` 与 `.audit/prototypes/`，支持只读 HTTP 实时刷新与 `--export-html` 离线导出 |
 | **D4** | 跨引擎真实调度优先对接哪条路线？ | **优先对接宿主 ADE（如 Cindy）的跨引擎派发能力** | 工序层不自带多引擎进程与凭据托管，保持纯 Python 零外部运行时依赖 |

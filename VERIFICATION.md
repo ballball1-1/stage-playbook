@@ -177,3 +177,16 @@
   - 仓库根目录执行 `./scripts/verify-local.sh`：`ALL PASS (6/6)`（`sh-syntax`、`fetch-skills-check` 3 套固定上游、`check-playbooks` 4 份补丁 + 9 项补丁 Skill + `pstack/poteto-mode`、`test-playbook` 8/8 `OK` 含 `jsc` 内联 JS 语法与 `127.0.0.1` 只读 HTTP 实测、`git-diff-check`、`privacy-scan` 23 个跟踪文件零匹配）。
   - 仓库外空目录 `/tmp` 执行 `./scripts/verify-local.sh`：同样 `ALL PASS (6/6)`，与仓内结果一致；离线模式 `./scripts/check-playbooks.py --offline --no-user-config` 返回退出码 `0`。
 - 验证边界说明：当前宿主未安装 `node`（`command -v node` 未命中），因此未能额外运行上游 `check-playbooks.mjs` 做 Node 交叉复跑；`scripts/check-playbooks.py` 已逐行对齐 `check-playbooks.mjs` 的解析与锚点匹配语义并通过全量正负向测试，GitHub Actions `ubuntu-latest` 远端 Linux CI 待用户授权推送分支开 PR 后验证。
+
+## 新增模糊需求起手独立剧本（`.agents/playbooks/shape.md`）
+
+- 在分支 `feat/shape-intake-playbook`（基于 `main` `49c0660` / `v0.3.0`）新增第 5 份团队标准剧本 [.agents/playbooks/shape.md](.agents/playbooks/shape.md)（`poteto-mode` 原生独立剧本，`extends:` 留空，`when:` 明确界定模糊需求/痛点/未定边界触发条件），沉淀「逃生门 → 静默摸底（含仓库外产品、协议或上游 API 只读事实检索）→ 0 号草稿与严格最多 1 轮 `[意图雾]` 提问（`[手感雾]` 留 `prototype`、`[技术雾]` 当场查清或留 `investigation`）→ 半页起手定焦卡与按需落盘 `.audit/<slug>.shape.md` → 确定性出口分流至 `prototype` / `investigation` / `feature` / `multi-phase-plan` / `drop`」。
+- **校验器、看板与测试对齐**：
+  - [scripts/check-playbooks.py](scripts/check-playbooks.py)：完整校验独立剧本 `when:` 必填、拒绝独立剧本出现悬空 `**Before**/**After**/**Replace**/**In**` 锚点（全量与 `--offline` 均拦截）以及其中引用的 `playbooks/*.md` 与上游 `SKILL.md`；个人 `~/.stage-playbook.json` 的 `playbooks.<stem>` 同步识别项目/个人独立剧本（如 `shape`）。
+  - [scripts/dashboard.py](scripts/dashboard.py)：支持扫描与只读展示 `.audit/<slug>.shape.md`（提取标题、剥离宿主与解析后路径、纯 `textContent` 渲染与离线 HTML JSON 转义）。
+  - [scripts/test-playbook.py](scripts/test-playbook.py)：扩展至 10 组 `unittest`，新增独立剧本正/负向校验（缺 `when:`、悬空锚点、无效 `playbooks/*.md` 与上游 Skill 引用、`playbooks.shape` 用户配置）、`init-repo.sh` 端到端复制 5 份 `.agents/playbooks/*.md`（含 `shape.md`）及 `dashboard.py` `<slug>.shape.md` 解析与脱敏/XSS 防护用例。
+- **入口与文档同步**：同步更新 [skills/stage-playbook/SKILL.md](skills/stage-playbook/SKILL.md)、[templates/AGENTS.snippet.md](templates/AGENTS.snippet.md)、[AGENTS.md](AGENTS.md)、[README.md](README.md)、[docs/configurable-stage-runner-design.md](docs/configurable-stage-runner-design.md) 与 [skill-candidates.md](skill-candidates.md)（4 → 5 份标准剧本，并核实 [scripts/init-repo.sh](scripts/init-repo.sh) 通过通配自动复制全部 `.agents/playbooks/*.md`）。
+- **实测结果（macOS、Python 3.9.6、`/bin/sh`）**：
+  - 仓库根目录执行 `./scripts/verify-local.sh`：`ALL PASS (6/6)`（`check-playbooks` 通过 5 份标准剧本 + 9 项补丁 Skill + `pstack/poteto-mode`；`test-playbook` 10/10 `OK` 含 `jsc` 内联 JS 语法与 `127.0.0.1` 只读 HTTP 实测；`privacy-scan` 24 个跟踪文件零匹配）。
+  - `/tmp` 独立空目录执行 `<repo>/scripts/verify-local.sh`：同样 `ALL PASS (6/6)`；离线模式 `./scripts/check-playbooks.py --offline --no-user-config` 返回退出码 `0`（`5 playbooks, offline syntax`）。
+- 验证边界说明：本轮验证覆盖独立剧本正负向静态校验、端到端 `init-repo.sh` 分发、`.audit/<slug>.shape.md` 看板解析/离线导出与全套本地 6 步验证；`shape.md` 此前已在真实模糊需求上完成现场试跑，远端 Linux CI 待用户授权推送分支开 PR 后验证。

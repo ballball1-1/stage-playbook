@@ -337,7 +337,16 @@ def resolve_user_config_path(args):
     return None, False
 
 
-def validate_user_config(config_path, *, repo_root, bundled_dir, skills_root, offline):
+def validate_user_config(
+    config_path,
+    *,
+    repo_root,
+    bundled_dir,
+    skills_root,
+    offline,
+    project_playbooks_dir=None,
+    user_playbooks_dir=None,
+):
     problems = []
     label = config_path.name
     try:
@@ -423,10 +432,22 @@ def validate_user_config(config_path, *, repo_root, bundled_dir, skills_root, of
                         f"user-config ({label}): invalid playbook name `{stem}`"
                     )
                     continue
-                if not offline and not (bundled_dir / f"{stem}.md").is_file():
-                    problems.append(
-                        f"user-config ({label}): playbooks.{stem} is not a known bundled playbook"
+                if not offline:
+                    known_playbook = (
+                        (bundled_dir / f"{stem}.md").is_file()
+                        or (
+                            project_playbooks_dir is not None
+                            and (project_playbooks_dir / f"{stem}.md").is_file()
+                        )
+                        or (
+                            user_playbooks_dir is not None
+                            and (user_playbooks_dir / f"{stem}.md").is_file()
+                        )
                     )
+                    if not known_playbook:
+                        problems.append(
+                            f"user-config ({label}): playbooks.{stem} is not a known bundled or project playbook"
+                        )
                 if not isinstance(override, dict):
                     problems.append(
                         f"user-config ({label}): playbooks.{stem} must be an object"
@@ -645,6 +666,8 @@ def main(argv=None):
                     bundled_dir=bundled_dir,
                     skills_root=skills_root,
                     offline=offline,
+                    project_playbooks_dir=playbooks_dir if playbooks_dir.is_dir() else None,
+                    user_playbooks_dir=user_pb_dir,
                 )
             )
 

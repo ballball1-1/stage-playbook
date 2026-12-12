@@ -1,6 +1,6 @@
 # Stage Playbook Agent & Developer Guide
 
-本仓库的工程守则：以固定版本的 `poteto-mode` 为唯一主心智入口，叠加 `.agents/playbooks/` 下的 4 份原生 `extends` 团队补丁，用一条一分钟内的确定性本地校验脚本建立信任；可逆操作全程自治提速，不可逆外部写入强制等待显式授权。
+本仓库的工程守则：以固定版本的 `poteto-mode` 为唯一主心智入口，叠加 `.agents/playbooks/` 下的 5 份团队标准剧本（1 份独立模糊需求起手剧本 `shape.md` + 4 份原生 `extends` 补丁），用一条一分钟内的确定性本地校验脚本建立信任；可逆操作全程自治提速，不可逆外部写入强制等待显式授权。
 
 ## 单命令本地验证入口
 
@@ -19,14 +19,15 @@
 5. `git-diff-check`：`git diff --check` 与 `git diff --cached --check`
 6. `privacy-scan`：扫描全部已跟踪与未忽略文件，阻止本机路径、本机 `.local` 主机标识、UUID、非占位邮箱与常见凭据进入提交
 
-## 工作流与团队补丁约定
+## 工作流与团队剧本约定
 
-- 主流程入口为固定检出的 `pstack/poteto-mode`，所有功能开发、缺陷修复、代码重构与开 PR 叠加本仓 `.agents/playbooks/` 下的 4 份原生 `extends` 补丁：
+- 主流程入口为固定检出的 `pstack/poteto-mode`，配合本仓 `.agents/playbooks/` 下的 5 份团队标准剧本（模糊需求先过 `shape.md` 起手定焦再分流，清晰任务直接叠加对应 `extends` 补丁）：
+  - `.agents/playbooks/shape.md`（独立起手剧本，`extends:` 留空）
   - `.agents/playbooks/feature.md`（`extends: feature`）
   - `.agents/playbooks/bug-fix.md`（`extends: bug-fix`）
   - `.agents/playbooks/refactoring.md`（`extends: refactoring`）
   - `.agents/playbooks/opening-a-pr.md`（`extends: opening-a-pr`）
-- 过程留痕（`<slug>.todo.md`、`<slug>.tsv`）与一次性原型（`prototypes/`）统一落盘于 `.audit/`，可用只读看板 `./scripts/dashboard.py` 本地预览或导出离线单文件 HTML。
+- 过程留痕（`<slug>.todo.md`、`<slug>.tsv`、按需交接 `<slug>.shape.md`）与一次性原型（`prototypes/`）统一落盘于 `.audit/`，可用只读看板 `./scripts/dashboard.py` 本地预览或导出离线单文件 HTML。
 
 ## 自治边界与不可逆动作审批门禁
 
