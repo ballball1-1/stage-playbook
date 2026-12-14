@@ -429,3 +429,4 @@ fi
 printf '  2. Review .agents/playbooks/*.md and verify anchors: %s/scripts/check-playbooks.py --root .\n' "$playbook_ref"
 printf '  3. Ensure STAGE_PLAYBOOK_DIR points to your local stage-playbook checkout (or keep the stage-playbook skill symlink).\n'
 printf '  4. Start your next task with stage-playbook (routes into poteto-mode + .agents/playbooks/ patches, stops at local_ready before push/PR).\n'
+printf '  5. If this repo has UI, CLI, or service interactions, run pstack/create-verification-skill before coding to generate .agents/skills/verify/SKILL.md.\n'

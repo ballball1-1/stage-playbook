@@ -63,6 +63,16 @@ class TestCheckPlaybooks(unittest.TestCase):
             "mattpocock/to-tickets",
         ):
             self.assertIn(design_skill, payload["referenced_skills"])
+        for impl_skill in (
+            "pstack/create-verification-skill",
+            "pstack/maintain-verification-skill",
+            "pstack/tdd",
+            "pstack/bro",
+            "pstack/ketchup",
+            "mattpocock/tdd",
+            "mattpocock/handoff",
+        ):
+            self.assertIn(impl_skill, payload["referenced_skills"])
 
         res_offline = run_check_playbooks(["--offline", "--no-user-config"])
         self.assertEqual(res_offline.returncode, 0, res_offline.stderr)
@@ -317,6 +327,8 @@ class TestInitRepo(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertIn("pstack/create-verification-skill", dry.stdout)
+            self.assertIn(".agents/skills/verify/SKILL.md", dry.stdout)
             self.assertFalse((target / ".agents").exists())
             self.assertFalse((target / "AGENTS.md").exists())
             self.assertFalse((target / ".gitignore").exists())
@@ -337,6 +349,9 @@ class TestInitRepo(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("pstack/create-verification-skill", res.stdout)
+            self.assertIn(".agents/skills/verify/SKILL.md", res.stdout)
+            self.assertFalse((target / ".agents" / "skills" / "verify").exists())
 
             for name in ("shape.md", "feature.md", "bug-fix.md", "refactoring.md", "opening-a-pr.md"):
                 self.assertTrue((target / ".agents" / "playbooks" / name).is_file(), name)
@@ -357,6 +372,20 @@ class TestInitRepo(unittest.TestCase):
             self.assertIn("pstack/in-your-own-words", copied_shape)
             self.assertIn("mattpocock/to-spec", copied_shape)
             self.assertIn("mattpocock/to-tickets", copied_shape)
+
+            copied_feature = (target / ".agents" / "playbooks" / "feature.md").read_text(encoding="utf-8")
+            self.assertIn("pstack/create-verification-skill", copied_feature)
+            self.assertIn("mattpocock/tdd", copied_feature)
+            self.assertIn("mattpocock/handoff", copied_feature)
+
+            copied_bugfix = (target / ".agents" / "playbooks" / "bug-fix.md").read_text(encoding="utf-8")
+            self.assertIn("pstack/tdd", copied_bugfix)
+            self.assertIn(".agents/skills/verify/SKILL.md", copied_bugfix)
+
+            copied_pr = (target / ".agents" / "playbooks" / "opening-a-pr.md").read_text(encoding="utf-8")
+            self.assertIn("pstack/maintain-verification-skill", copied_pr)
+            self.assertIn("pstack/bro", copied_pr)
+            self.assertIn("pstack/ketchup", copied_pr)
 
             gitignore_lines = (target / ".gitignore").read_text(encoding="utf-8").splitlines()
             self.assertIn("/.audit/", gitignore_lines)
@@ -650,6 +679,81 @@ class TestDashboard(unittest.TestCase):
             self.assertNotIn("outerHTML", html)
             self.assertNotIn("document.write", html)
 
+    def test_verify_skill_readiness_detection_sanitization_and_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # Repo A: configured verify skill with README.md (excluded) + 2 feature maps (1 with XSS chars)
+            repo_a = root / "repo-ready"
+            audit_a = repo_a / ".audit"
+            audit_a.mkdir(parents=True)
+            verify_a = repo_a / ".agents" / "skills" / "verify"
+            features_a = verify_a / "features"
+            features_a.mkdir(parents=True)
+            (verify_a / "SKILL.md").write_text("---\nname: verify\ndescription: driver\n---\n", encoding="utf-8")
+            (features_a / "README.md").write_text("# Feature Map\n", encoding="utf-8")
+            (features_a / "01-cli-flow.md").write_text("## Sub-features\n", encoding="utf-8")
+            (features_a / "02-web<img src=x onerror=alert(9)>.md").write_text("## Sub-features\n", encoding="utf-8")
+            (features_a / ".hidden.md").write_text("ignored\n", encoding="utf-8")
+
+            # Repo B: missing SKILL.md (orphan features/ alone is not ready), plus .handoff.md ignored per 3B
+            repo_b = root / "repo-unconfigured"
+            audit_b = repo_b / ".audit"
+            audit_b.mkdir(parents=True)
+            (audit_b / "session-x.handoff.md").write_text("# Handoff\n- not scanned\n", encoding="utf-8")
+            orphan_features = repo_b / ".agents" / "skills" / "verify" / "features"
+            orphan_features.mkdir(parents=True)
+            (orphan_features / "orphan.md").write_text("ignored without SKILL.md\n", encoding="utf-8")
+
+            snap = dash.scan_audit_snapshot([audit_a, audit_b], mode="static")
+            self.assertEqual(snap["counts"]["verify_skills_total"], 2)
+            self.assertEqual(snap["counts"]["verify_skills_ready"], 1)
+            self.assertNotIn("session-x", snap["details_by_id"])
+
+            by_label = {src["label"]: src["verify_skill"] for src in snap["sources"]}
+            self.assertTrue(by_label["repo-ready"]["ready"])
+            self.assertEqual(by_label["repo-ready"]["skill_path"], ".agents/skills/verify/SKILL.md")
+            self.assertEqual(by_label["repo-ready"]["feature_count"], 2)
+            self.assertEqual(
+                by_label["repo-ready"]["features"],
+                ["01-cli-flow", "02-web<img src=x onerror=alert(9)>"],
+            )
+            self.assertIsNotNone(by_label["repo-ready"]["updated_at"])
+
+            self.assertFalse(by_label["repo-unconfigured"]["ready"])
+            self.assertEqual(by_label["repo-unconfigured"]["feature_count"], 0)
+            self.assertEqual(by_label["repo-unconfigured"]["features"], [])
+            self.assertIsNone(by_label["repo-unconfigured"]["updated_at"])
+
+            out_html = root / "verify-dashboard.html"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(DASHBOARD_SCRIPT),
+                    "--audit-dir",
+                    str(audit_a),
+                    "--audit-dir",
+                    str(audit_b),
+                    "--export-html",
+                    str(out_html),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            html = out_html.read_text(encoding="utf-8")
+            self.assertNotIn(str(root), html)
+            self.assertNotIn(str(root.resolve()), html)
+            self.assertNotIn("02-web<img", html)
+            self.assertIn("02-web\\u003cimg", html)
+            self.assertIn("实证驱动：已就绪", html)
+            self.assertIn("实证驱动：未配置", html)
+            self.assertNotIn("innerHTML", html)
+            self.assertNotIn("outerHTML", html)
+            self.assertNotIn("document.write", html)
+
     def test_http_readonly_security_and_traversal(self):
         with tempfile.TemporaryDirectory() as tmp:
             audit_dir = Path(tmp) / ".audit"
@@ -678,6 +782,10 @@ class TestDashboard(unittest.TestCase):
                 self.assertEqual(r_over.status, 200)
                 self.assertEqual(over_data["counts"]["total"], 2)
                 self.assertEqual(len(over_data["prototypes"]), 1)
+                self.assertEqual(len(over_data["sources"]), 1)
+                self.assertFalse(over_data["sources"][0]["verify_skill"]["ready"])
+                self.assertEqual(over_data["sources"][0]["verify_skill"]["feature_count"], 0)
+                self.assertNotIn(str(tmp), json.dumps(over_data, ensure_ascii=False))
 
                 conn.request("GET", "/api/tasks/auth-refactor")
                 r_task = conn.getresponse()
