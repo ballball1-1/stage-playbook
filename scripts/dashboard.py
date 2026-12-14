@@ -24,6 +24,18 @@ SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 CHECKLIST_RE = re.compile(r"^(\s*)[-*+]\s+\[([ xX~-])\]\s+(.*)$")
 HEADING_RE = re.compile(r"^#{1,3}\s+(.+)$")
 SKIP_MARKER_RE = re.compile(r"\bskip\s*:", re.IGNORECASE)
+TICKET_BLOCKED_RE = re.compile(
+    r"^\s*(?:[-*+]\s+)?(?:\*\*)?(?:blocked\s*by|阻塞依赖)(?:\*\*)?\s*[:：]\s*(?:\*\*)?\s*(.+?)\s*$",
+    re.IGNORECASE,
+)
+TICKET_STATUS_RE = re.compile(
+    r"^\s*(?:[-*+]\s+)?(?:\*\*)?(?:status|状态)(?:\*\*)?\s*[:：]\s*(?:\*\*)?\s*(.+?)\s*$",
+    re.IGNORECASE,
+)
+BLOCKED_HEADING_RE = re.compile(r"^#{2,3}\s+(?:blocked\s*by|阻塞依赖)\s*$", re.IGNORECASE)
+DONE_STATUS_WORDS = frozenset({"done", "completed", "complete", "closed", "merged", "shipped", "已完成", "完成"})
+IN_PROGRESS_STATUS_WORDS = frozenset({"in_progress", "in-progress", "in progress", "wip", "active", "进行中"})
+NONE_BLOCKER_PREFIXES = ("none", "无", "n/a")
 CANONICAL_TSV_COLUMNS = ("ts", "phase", "decision", "why", "evidence", "result")
 
 
@@ -186,7 +198,7 @@ def parse_tsv_file(path, sensitive_paths, source_label):
     }
 
 
-def parse_shape_file(path, sensitive_paths, source_label):
+def parse_spec_file(path, sensitive_paths, source_label):
     try:
         raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
@@ -210,11 +222,132 @@ def parse_shape_file(path, sensitive_paths, source_label):
     }
 
 
-def compute_task_status(todo_data, tsv_data, shape_data=None):
+def has_active_blockers(blocked_by):
+    if not blocked_by:
+        return False
+    lowered = blocked_by.strip().lower()
+    if not lowered or lowered == "-":
+        return False
+    for prefix in NONE_BLOCKER_PREFIXES:
+        if lowered == prefix or lowered.startswith(prefix + " ") or lowered.startswith(prefix + "(") or lowered.startswith(prefix + "（"):
+            return False
+    return True
+
+
+def parse_ticket_file(path, sensitive_paths, source_label):
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return {
+            "filename": path.name,
+            "title": path.stem,
+            "blocked_by": "",
+            "has_blockers": False,
+            "status": "error",
+            "is_done": False,
+            "counts": {"total": 0, "done": 0, "skipped": 0, "pending": 0},
+            "content": "",
+            "updated_at": iso_mtime(path),
+            "error": sanitize_text_paths(str(exc), sensitive_paths, source_label),
+        }
+
+    title = None
+    blocked_by = ""
+    explicit_status = ""
+    counts = {"total": 0, "done": 0, "skipped": 0, "pending": 0}
+    in_blocked_section = False
+    blocked_lines = []
+
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if title is None:
+            heading = HEADING_RE.match(stripped)
+            if heading:
+                title = sanitize_text_paths(heading.group(1).strip(), sensitive_paths, source_label)
+
+        if BLOCKED_HEADING_RE.match(stripped):
+            in_blocked_section = True
+            continue
+        if in_blocked_section:
+            if (
+                stripped.startswith("#")
+                or CHECKLIST_RE.match(line)
+                or TICKET_STATUS_RE.match(line)
+                or (not stripped and blocked_lines)
+            ):
+                in_blocked_section = False
+            elif stripped:
+                item_text = re.sub(r"^[-*+]\s+", "", stripped).strip()
+                if item_text:
+                    blocked_lines.append(item_text)
+
+        if not blocked_by:
+            b_match = TICKET_BLOCKED_RE.match(line)
+            if b_match:
+                blocked_by = sanitize_text_paths(
+                    b_match.group(1).strip().strip("*").strip(),
+                    sensitive_paths,
+                    source_label,
+                )
+
+        if not explicit_status:
+            s_match = TICKET_STATUS_RE.match(line)
+            if s_match:
+                explicit_status = sanitize_text_paths(
+                    s_match.group(1).strip().strip("*`").strip(),
+                    sensitive_paths,
+                    source_label,
+                )
+
+        c_match = CHECKLIST_RE.match(line)
+        if c_match:
+            box = c_match.group(2)
+            text = c_match.group(3).strip()
+            if box in ("-", "~") or SKIP_MARKER_RE.search(text):
+                state = "skipped"
+            elif box in ("x", "X"):
+                state = "done"
+            else:
+                state = "pending"
+            counts["total"] += 1
+            counts[state] += 1
+
+    if not blocked_by and blocked_lines:
+        blocked_by = sanitize_text_paths("; ".join(blocked_lines), sensitive_paths, source_label)
+
+    if explicit_status:
+        status = explicit_status
+        is_done = explicit_status.lower() in DONE_STATUS_WORDS
+    elif counts["total"] > 0 and counts["pending"] == 0:
+        status = "done"
+        is_done = True
+    elif counts["done"] > 0 or counts["skipped"] > 0:
+        status = "in_progress"
+        is_done = False
+    else:
+        status = "pending"
+        is_done = False
+
+    return {
+        "filename": path.name,
+        "title": title or path.stem,
+        "blocked_by": blocked_by,
+        "has_blockers": has_active_blockers(blocked_by),
+        "status": status,
+        "is_done": is_done,
+        "counts": counts,
+        "content": sanitize_text_paths(raw.strip(), sensitive_paths, source_label),
+        "updated_at": iso_mtime(path),
+        "error": None,
+    }
+
+
+def compute_task_status(todo_data, tsv_data, spec_data=None, tickets_data=None):
     if (
         (todo_data and todo_data.get("error"))
         or (tsv_data and tsv_data.get("error"))
-        or (shape_data and shape_data.get("error"))
+        or (spec_data and spec_data.get("error"))
+        or any(ticket.get("error") for ticket in (tickets_data or ()))
     ):
         return "error"
     if todo_data:
@@ -225,6 +358,20 @@ def compute_task_status(todo_data, tsv_data, shape_data=None):
             if counts["done"] > 0 or counts["skipped"] > 0:
                 return "in_progress"
             return "pending"
+    if tickets_data:
+        done_count = sum(1 for t in tickets_data if t.get("is_done"))
+        if done_count == len(tickets_data):
+            return "done"
+        started_count = sum(
+            1
+            for t in tickets_data
+            if t.get("status", "").lower() in IN_PROGRESS_STATUS_WORDS
+            or t["counts"]["done"] > 0
+            or t["counts"]["skipped"] > 0
+        )
+        if done_count > 0 or started_count > 0:
+            return "in_progress"
+        return "pending"
     if tsv_data and tsv_data["rows"]:
         return "trail_only"
     return "pending"
@@ -316,24 +463,44 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
             entries = []
 
         for entry in entries:
+            name = entry.name
+            if name.startswith("."):
+                continue
             try:
                 is_file = entry.is_file()
+                is_dir = entry.is_dir()
             except OSError:
                 continue
-            if not is_file:
-                continue
-            name = entry.name
-            if name.endswith(".todo.md"):
-                slug = name[: -len(".todo.md")] or "todo"
-                slug_map.setdefault(slug, {})["todo"] = Path(entry.path)
-            elif name == "todo.md":
-                slug_map.setdefault("todo", {})["todo"] = Path(entry.path)
-            elif name.endswith(".tsv"):
-                slug = name[: -len(".tsv")] or "decisions"
-                slug_map.setdefault(slug, {})["tsv"] = Path(entry.path)
-            elif name.endswith(".shape.md"):
-                slug = name[: -len(".shape.md")] or "shape"
-                slug_map.setdefault(slug, {})["shape"] = Path(entry.path)
+            if is_file:
+                if name.endswith(".todo.md"):
+                    slug = name[: -len(".todo.md")] or "todo"
+                    slug_map.setdefault(slug, {})["todo"] = Path(entry.path)
+                elif name == "todo.md":
+                    slug_map.setdefault("todo", {})["todo"] = Path(entry.path)
+                elif name.endswith(".tsv"):
+                    slug = name[: -len(".tsv")] or "decisions"
+                    slug_map.setdefault(slug, {})["tsv"] = Path(entry.path)
+                elif name.endswith(".spec.md"):
+                    slug = name[: -len(".spec.md")] or "spec"
+                    slug_map.setdefault(slug, {})["spec"] = Path(entry.path)
+            elif is_dir and name != "prototypes":
+                tickets_dir = Path(entry.path) / "tickets"
+                if tickets_dir.is_dir():
+                    try:
+                        t_entries = sorted(os.scandir(tickets_dir), key=lambda e: e.name.lower())
+                    except OSError:
+                        t_entries = []
+                    ticket_paths = []
+                    for t_entry in t_entries:
+                        if t_entry.name.startswith(".") or not t_entry.name.endswith(".md"):
+                            continue
+                        try:
+                            if t_entry.is_file():
+                                ticket_paths.append(Path(t_entry.path))
+                        except OSError:
+                            continue
+                    if ticket_paths:
+                        slug_map.setdefault(name, {})["tickets"] = ticket_paths
 
         for slug in sorted(slug_map.keys()):
             files = slug_map[slug]
@@ -344,7 +511,8 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
                     "source_label": f"{r_label}/{slug}" if multi_root else slug,
                     "todo_path": files.get("todo"),
                     "tsv_path": files.get("tsv"),
-                    "shape_path": files.get("shape"),
+                    "spec_path": files.get("spec"),
+                    "ticket_paths": files.get("tickets", []),
                     "sensitive_paths": sensitive,
                 }
             )
@@ -367,6 +535,8 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
         "error": 0,
         "decisions_total": 0,
         "prototypes_total": len(prototypes),
+        "specs_total": 0,
+        "tickets_total": 0,
     }
 
     for item in grouped:
@@ -393,13 +563,17 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
             if item["tsv_path"]
             else None
         )
-        shape_data = (
-            parse_shape_file(item["shape_path"], item["sensitive_paths"], item["source_label"])
-            if item["shape_path"]
+        spec_data = (
+            parse_spec_file(item["spec_path"], item["sensitive_paths"], item["source_label"])
+            if item["spec_path"]
             else None
         )
+        tickets_data = [
+            parse_ticket_file(t_path, item["sensitive_paths"], item["source_label"])
+            for t_path in item["ticket_paths"]
+        ]
 
-        status = compute_task_status(todo_data, tsv_data, shape_data)
+        status = compute_task_status(todo_data, tsv_data, spec_data, tickets_data)
         todo_counts = (
             todo_data["counts"]
             if todo_data
@@ -417,7 +591,8 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
             for ts in (
                 iso_mtime(item["todo_path"]) if item["todo_path"] else None,
                 iso_mtime(item["tsv_path"]) if item["tsv_path"] else None,
-                iso_mtime(item["shape_path"]) if item["shape_path"] else None,
+                iso_mtime(item["spec_path"]) if item["spec_path"] else None,
+                *(t.get("updated_at") for t in tickets_data),
             )
             if ts
         ]
@@ -440,9 +615,13 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
                     "result": last_row.get("result", ""),
                 }
 
+        tickets_count = len(tickets_data)
+        tickets_done = sum(1 for t in tickets_data if t.get("is_done"))
+        first_ticket_error = next((t["error"] for t in tickets_data if t.get("error")), None)
+
         title = (
             (todo_data.get("title") if todo_data else None)
-            or (shape_data.get("title") if shape_data else None)
+            or (spec_data.get("title") if spec_data else None)
             or display_name
         )
         card = {
@@ -454,7 +633,10 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
             "status": status,
             "has_todo": item["todo_path"] is not None,
             "has_tsv": item["tsv_path"] is not None,
-            "has_shape": item["shape_path"] is not None,
+            "has_spec": item["spec_path"] is not None,
+            "has_tickets": tickets_count > 0,
+            "tickets_count": tickets_count,
+            "tickets_done": tickets_done,
             "todo_counts": todo_counts,
             "progress_pct": progress_pct,
             "decisions_count": decisions_count,
@@ -464,11 +646,13 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
             "updated_at": updated_at,
             "error": (todo_data.get("error") if todo_data else None)
             or (tsv_data.get("error") if tsv_data else None)
-            or (shape_data.get("error") if shape_data else None),
+            or (spec_data.get("error") if spec_data else None)
+            or first_ticket_error,
         }
         detail = {
             **card,
-            "shape_content": shape_data["content"] if shape_data else "",
+            "spec_content": spec_data["content"] if spec_data else "",
+            "tickets": tickets_data,
             "todo_items": todo_data["items"] if todo_data else [],
             "tsv_columns": tsv_data["columns"] if tsv_data else list(CANONICAL_TSV_COLUMNS),
             "tsv_rows": tsv_data["rows"] if tsv_data else [],
@@ -478,6 +662,9 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
         details_by_id[task_id] = detail
         counts["total"] += 1
         counts["decisions_total"] += decisions_count
+        if item["spec_path"] is not None:
+            counts["specs_total"] += 1
+        counts["tickets_total"] += tickets_count
         if status in counts:
             counts[status] += 1
 
@@ -544,7 +731,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   button { font-family: inherit; font-size: 13px; font-weight: 500; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); border-radius: 7px; padding: 6px 12px; cursor: pointer; }
   button:hover { background: var(--subtle); }
   button.active { background: var(--blue-bg); color: var(--blue); border-color: var(--blue-border); }
-  .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 16px; }
   .stat-tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; text-align: left; }
   .stat-label { font-size: 12px; color: var(--muted); }
   .stat-value { font-size: 24px; font-weight: 700; margin-top: 2px; }
@@ -590,7 +777,14 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   .todo-tag.skipped { color: var(--amber); background: var(--amber-bg); }
   .todo-tag.pending { color: var(--slate); background: var(--slate-bg); }
   .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 7px; }
-  .shape-box { margin: 0 0 14px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 7px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; overflow-x: auto; }
+  .spec-box { margin: 0 0 14px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 7px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; overflow-x: auto; }
+  .ticket-list { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; }
+  .ticket-card { background: var(--surface); border: 1px solid var(--border); border-radius: 7px; padding: 10px 12px; }
+  .ticket-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
+  .ticket-title { font-weight: 600; font-size: 13px; }
+  .ticket-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--text-2); margin-bottom: 6px; }
+  .ticket-details summary { cursor: pointer; font-size: 12px; color: var(--blue); user-select: none; }
+  .ticket-details .spec-box { margin: 8px 0 0; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th, td { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
   th { background: var(--subtle); font-weight: 600; color: var(--text-2); }
@@ -743,12 +937,14 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     const grid = document.getElementById("stats-grid");
     clearNode(grid);
     const c = (state.snapshot && state.snapshot.counts) || {
-      total: 0, in_progress: 0, pending: 0, done: 0, decisions_total: 0, prototypes_total: 0
+      total: 0, in_progress: 0, pending: 0, done: 0, decisions_total: 0, prototypes_total: 0, specs_total: 0, tickets_total: 0
     };
     const tiles = [
       ["总任务", c.total, ""],
       ["进行中", c.in_progress, "c-progress"],
       ["已完成", c.done, "c-done"],
+      ["设计 Spec", c.specs_total || 0, ""],
+      ["切片 Tickets", c.tickets_total || 0, ""],
       ["决策记录", c.decisions_total, "c-amber"],
       ["一次性原型", c.prototypes_total, ""]
     ];
@@ -784,9 +980,48 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       return pane;
     }
 
-    if (detail.has_shape) {
-      pane.appendChild(el("h3", null, "起手定焦卡 (" + detail.slug + ".shape.md)"));
-      pane.appendChild(el("pre", { className: "shape-box" }, detail.shape_content || "定焦卡为空"));
+    if (detail.has_spec) {
+      pane.appendChild(el("h3", null, "设计 Spec (" + detail.slug + ".spec.md)"));
+      pane.appendChild(el("pre", { className: "spec-box" }, detail.spec_content || "Spec 为空"));
+    }
+
+    if (detail.has_tickets && detail.tickets && detail.tickets.length > 0) {
+      pane.appendChild(el("h3", null, "垂直切片 Tickets (" + detail.slug + "/tickets/, " + detail.tickets.length + " 张)"));
+      const tList = el("div", { className: "ticket-list" });
+      detail.tickets.forEach(function (ticket) {
+        const card = el("div", { className: "ticket-card" });
+        const head = el("div", { className: "ticket-head" });
+        head.appendChild(el("span", { className: "badge neutral" }, ticket.filename));
+        head.appendChild(el("span", { className: "ticket-title" }, ticket.title));
+        const stClass = ticket.error ? "error" : (ticket.is_done ? "done" : (ticket.has_blockers ? "trail_only" : "in_progress"));
+        head.appendChild(el("span", { className: "badge " + stClass }, ticket.status || "pending"));
+        card.appendChild(head);
+
+        const meta = el("div", { className: "ticket-meta" });
+        if (ticket.blocked_by) {
+          meta.appendChild(el("span", null, "Blocked by: " + ticket.blocked_by));
+        }
+        if (ticket.counts && ticket.counts.total > 0) {
+          meta.appendChild(el("span", null, "验收 " + (ticket.counts.done + ticket.counts.skipped) + "/" + ticket.counts.total));
+        }
+        if (ticket.updated_at) {
+          meta.appendChild(el("span", { className: "mono" }, ticket.updated_at));
+        }
+        if (meta.childNodes.length > 0) {
+          card.appendChild(meta);
+        }
+
+        if (ticket.error) {
+          card.appendChild(el("div", { className: "banner-error" }, ticket.error));
+        } else if (ticket.content) {
+          const det = el("details", { className: "ticket-details" });
+          det.appendChild(el("summary", null, "展开 Ticket 全文"));
+          det.appendChild(el("pre", { className: "spec-box" }, ticket.content));
+          card.appendChild(det);
+        }
+        tList.appendChild(card);
+      });
+      pane.appendChild(tList);
     }
 
     if (detail.has_todo) {
@@ -847,13 +1082,20 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     const visible = allTasks.filter(function (task) {
       if (state.filter !== "all" && task.status !== state.filter) return false;
       if (!q) return true;
-      const hay = [task.name, task.title, task.slug, (task.phases || []).join(" ")].join(" ").toLowerCase();
+      const hay = [
+        task.name,
+        task.title,
+        task.slug,
+        (task.phases || []).join(" "),
+        task.has_spec ? "spec" : "",
+        task.has_tickets ? "tickets" : ""
+      ].join(" ").toLowerCase();
       return hay.indexOf(q) !== -1;
     });
 
     if (visible.length === 0) {
       const msg = allTasks.length === 0
-        ? "当前 .audit/ 目录暂无任务清单、起手定焦卡或决策日志（运行 poteto-mode 任务后将自动显示 <slug>.shape.md、<slug>.todo.md 与 <slug>.tsv）。"
+        ? "当前 .audit/ 目录暂无设计 Spec、Tickets、任务清单或决策日志（运行 poteto-mode 任务后将自动显示 <slug>.spec.md、<slug>/tickets/*.md、<slug>.todo.md 与 <slug>.tsv）。"
         : "没有匹配当前筛选条件的任务。";
       list.appendChild(el("div", { className: "empty" }, msg));
       return;
@@ -869,8 +1111,11 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       if (task.name !== task.title) {
         titleRow.appendChild(el("span", { className: "badge neutral" }, task.name));
       }
-      if (task.has_shape) {
-        titleRow.appendChild(el("span", { className: "badge neutral" }, "shape"));
+      if (task.has_spec) {
+        titleRow.appendChild(el("span", { className: "badge neutral" }, "spec"));
+      }
+      if (task.has_tickets) {
+        titleRow.appendChild(el("span", { className: "badge neutral" }, "tickets " + (task.tickets_done || 0) + "/" + task.tickets_count));
       }
       header.appendChild(titleRow);
 
@@ -909,8 +1154,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         main.appendChild(pw);
       } else {
         const pm = el("div", { className: "progress-meta" });
-        if (task.has_shape) pm.appendChild(el("span", null, "含起手定焦卡"));
-        if (task.decisions_count > 0 || !task.has_shape) {
+        if (task.has_spec) pm.appendChild(el("span", null, "含设计 Spec"));
+        if (task.has_tickets) pm.appendChild(el("span", null, "Tickets " + (task.tickets_done || 0) + "/" + task.tickets_count));
+        if (task.decisions_count > 0 || (!task.has_spec && !task.has_tickets)) {
           pm.appendChild(el("span", null, "决策轨迹 " + task.decisions_count + " 条"));
         }
         if (task.updated_at) pm.appendChild(el("span", { className: "mono" }, task.updated_at));
@@ -1158,7 +1404,8 @@ def build_arg_parser():
         prog="dashboard.py",
         description=(
             "Zero-dependency local .audit/ visual dashboard for Stage Playbook. "
-            "Scans poteto-mode <slug>.shape.md briefs, <slug>.todo.md checklists, <slug>.tsv decision trails, and .audit/prototypes/."
+            "Scans poteto-mode <slug>.spec.md specs, <slug>/tickets/*.md vertical slices, "
+            "<slug>.todo.md checklists, <slug>.tsv decision trails, and .audit/prototypes/."
         ),
     )
     parser.add_argument(

@@ -54,6 +54,15 @@ class TestCheckPlaybooks(unittest.TestCase):
         self.assertIn("addyosmani/api-and-interface-design", payload["referenced_skills"])
         self.assertIn("mattpocock/code-review", payload["referenced_skills"])
         self.assertIn("pstack/blast-radius", payload["referenced_skills"])
+        for design_skill in (
+            "pstack/in-your-own-words",
+            "pstack/reframe",
+            "pstack/sharpen",
+            "mattpocock/grilling",
+            "mattpocock/to-spec",
+            "mattpocock/to-tickets",
+        ):
+            self.assertIn(design_skill, payload["referenced_skills"])
 
         res_offline = run_check_playbooks(["--offline", "--no-user-config"])
         self.assertEqual(res_offline.returncode, 0, res_offline.stderr)
@@ -109,15 +118,16 @@ class TestCheckPlaybooks(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("playbooks/does-not-exist.md", res.stderr)
 
-            # 5. Standalone playbook referencing nonexistent upstream skill fails in full mode
-            (pb_dir / "shape.md").write_text(
-                "---\nextends:\nwhen: Testing bad skill ref.\n---\n\n"
-                "Load `pstack/nonexistent-shape-skill`.\n",
-                encoding="utf-8",
-            )
-            res = run_check_playbooks(["--playbooks-dir", str(pb_dir), "--no-user-config"])
-            self.assertNotEqual(res.returncode, 0)
-            self.assertIn("pstack/nonexistent-shape-skill", res.stderr)
+            # 5. Standalone playbook referencing nonexistent upstream skills fails in full mode
+            for bad_skill in ("pstack/nonexistent-shape-skill", "mattpocock/nonexistent-spec-skill"):
+                (pb_dir / "shape.md").write_text(
+                    "---\nextends:\nwhen: Testing bad skill ref.\n---\n\n"
+                    f"Load `{bad_skill}`.\n",
+                    encoding="utf-8",
+                )
+                res = run_check_playbooks(["--playbooks-dir", str(pb_dir), "--no-user-config"])
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(bad_skill, res.stderr)
 
     def test_negative_playbook_validation_cases(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -341,6 +351,12 @@ class TestInitRepo(unittest.TestCase):
             self.assertIn("poteto-mode", agents_text)
             self.assertIn(".agents/playbooks/", agents_text)
             self.assertIn("shape.md", agents_text)
+            self.assertIn(".spec.md", agents_text)
+
+            copied_shape = (target / ".agents" / "playbooks" / "shape.md").read_text(encoding="utf-8")
+            self.assertIn("pstack/in-your-own-words", copied_shape)
+            self.assertIn("mattpocock/to-spec", copied_shape)
+            self.assertIn("mattpocock/to-tickets", copied_shape)
 
             gitignore_lines = (target / ".gitignore").read_text(encoding="utf-8").splitlines()
             self.assertIn("/.audit/", gitignore_lines)
@@ -511,48 +527,128 @@ class TestDashboard(unittest.TestCase):
             self.assertEqual(res_empty.returncode, 0, res_empty.stderr)
             self.assertTrue(empty_html.is_file())
 
-    def test_shape_md_discovery_and_sanitization(self):
+    def test_spec_and_tickets_discovery_sanitization_and_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo_dir = root / "sample-repo"
             audit_dir = repo_dir / ".audit"
-            audit_dir.mkdir(parents=True)
-            (audit_dir / "fuzzy-idea.shape.md").write_text(
-                f"## 起手定焦卡：模糊想法\n- 来源：{repo_dir}/secret 与 {repo_dir.resolve()}/notes </script><img src=x onerror=alert(1)>\n",
+            tickets_dir = audit_dir / "checkout-flow" / "tickets"
+            tickets_dir.mkdir(parents=True)
+
+            (audit_dir / "checkout-flow.spec.md").write_text(
+                f"# Checkout Flow Spec\n\n"
+                f"- 接缝：{repo_dir}/api 与 {repo_dir.resolve()}/seams </script><img src=x onerror=alert(1)>\n",
                 encoding="utf-8",
             )
-            (audit_dir / "paired-task.shape.md").write_text(
-                "# Paired Brief\n- 下一跳：prototype\n",
+            (tickets_dir / "01-tracer-bullet.md").write_text(
+                "# 01: Core checkout slice\n\n"
+                "**Blocked by:** None (can start immediately)\n"
+                "**Status:** done\n\n"
+                "- [x] End-to-end payment happy path\n",
+                encoding="utf-8",
+            )
+            (tickets_dir / "02-retry-idempotency.md").write_text(
+                "# 02: Retry and idempotency\n\n"
+                "**Blocked by:** 01-tracer-bullet\n"
+                "**Status:** ready-for-agent\n\n"
+                f"- [x] Reject duplicate keys from {repo_dir}/logs\n"
+                "- [ ] Preserve response payload </script><img src=x onerror=alert(2)>\n",
+                encoding="utf-8",
+            )
+            # Spec paired with todo.md prefers todo heading while exposing spec content
+            (audit_dir / "paired-task.spec.md").write_text(
+                "# Paired Spec\n- seam: cli\n",
                 encoding="utf-8",
             )
             (audit_dir / "paired-task.todo.md").write_text(
-                "# Paired Task\n- [x] Shape done\n- [ ] Prototype\n",
+                "# Paired Task\n- [x] Spec ready\n- [ ] Ship feature\n",
                 encoding="utf-8",
             )
+            # Heading-style Blocked by fallback & standalone tickets without .spec.md
+            solo_tickets = audit_dir / "solo-refactor" / "tickets"
+            solo_tickets.mkdir(parents=True)
+            (solo_tickets / "01-expand.md").write_text(
+                "# 01: Expand schema\n\n"
+                "## Blocked by\n"
+                "- 00-prep\n\n"
+                "- [x] Add parallel column\n"
+                "- [x] Verify dual-write\n",
+                encoding="utf-8",
+            )
+            # Legacy .shape.md is no longer recognized; prototypes/ is never treated as a task slug
+            (audit_dir / "legacy-brief.shape.md").write_text("# Legacy Brief\n- ignored\n", encoding="utf-8")
+            proto_tickets = audit_dir / "prototypes" / "tickets"
+            proto_tickets.mkdir(parents=True)
+            (proto_tickets / "01-not-a-task.md").write_text("# Should stay in prototypes\n", encoding="utf-8")
 
             snap = dash.scan_audit_snapshot([audit_dir], mode="static")
-            self.assertEqual(snap["counts"]["total"], 2)
-            self.assertEqual(snap["counts"]["pending"], 1)
-            self.assertEqual(snap["counts"]["in_progress"], 1)
+            self.assertEqual(snap["counts"]["total"], 3)
+            self.assertEqual(snap["counts"]["specs_total"], 2)
+            self.assertEqual(snap["counts"]["tickets_total"], 3)
+            self.assertEqual(snap["counts"]["in_progress"], 2)
+            self.assertEqual(snap["counts"]["done"], 1)
+            self.assertNotIn("legacy-brief", snap["details_by_id"])
+            self.assertNotIn("prototypes", snap["details_by_id"])
 
-            fuzzy = snap["details_by_id"]["fuzzy-idea"]
-            self.assertTrue(fuzzy["has_shape"])
-            self.assertFalse(fuzzy["has_todo"])
-            self.assertEqual(fuzzy["title"], "起手定焦卡：模糊想法")
-            self.assertNotIn(str(repo_dir), fuzzy["shape_content"])
-            self.assertNotIn(str(repo_dir.resolve()), fuzzy["shape_content"])
+            checkout = snap["details_by_id"]["checkout-flow"]
+            self.assertTrue(checkout["has_spec"])
+            self.assertTrue(checkout["has_tickets"])
+            self.assertEqual(checkout["title"], "Checkout Flow Spec")
+            self.assertEqual(checkout["status"], "in_progress")
+            self.assertEqual(checkout["tickets_count"], 2)
+            self.assertEqual(checkout["tickets_done"], 1)
+            self.assertNotIn(str(repo_dir), checkout["spec_content"])
+            self.assertNotIn(str(repo_dir.resolve()), checkout["spec_content"])
+
+            t1, t2 = checkout["tickets"]
+            self.assertEqual(t1["filename"], "01-tracer-bullet.md")
+            self.assertTrue(t1["is_done"])
+            self.assertFalse(t1["has_blockers"])
+            self.assertEqual(t2["filename"], "02-retry-idempotency.md")
+            self.assertFalse(t2["is_done"])
+            self.assertTrue(t2["has_blockers"])
+            self.assertEqual(t2["blocked_by"], "01-tracer-bullet")
+            self.assertEqual(t2["status"], "ready-for-agent")
+            self.assertEqual(t2["counts"], {"total": 2, "done": 1, "skipped": 0, "pending": 1})
+            self.assertNotIn(str(repo_dir), t2["content"])
 
             paired = snap["details_by_id"]["paired-task"]
-            self.assertTrue(paired["has_shape"])
+            self.assertTrue(paired["has_spec"])
             self.assertTrue(paired["has_todo"])
             self.assertEqual(paired["title"], "Paired Task")
-            self.assertIn("prototype", paired["shape_content"])
+            self.assertIn("seam: cli", paired["spec_content"])
 
-            html = dash.render_dashboard_html(snap)
+            solo = snap["details_by_id"]["solo-refactor"]
+            self.assertFalse(solo["has_spec"])
+            self.assertTrue(solo["has_tickets"])
+            self.assertEqual(solo["status"], "done")
+            self.assertEqual(solo["tickets"][0]["blocked_by"], "00-prep")
+            self.assertTrue(solo["tickets"][0]["has_blockers"])
+
+            out_html = root / "spec-dashboard.html"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(DASHBOARD_SCRIPT),
+                    "--audit-dir",
+                    str(audit_dir),
+                    "--export-html",
+                    str(out_html),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            html = out_html.read_text(encoding="utf-8")
             self.assertNotIn(str(repo_dir), html)
             self.assertNotIn(str(repo_dir.resolve()), html)
             self.assertNotIn("</script><img", html)
             self.assertIn("\\u003c/script\\u003e\\u003cimg", html)
+            self.assertNotIn("innerHTML", html)
+            self.assertNotIn("outerHTML", html)
+            self.assertNotIn("document.write", html)
 
     def test_http_readonly_security_and_traversal(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -183,9 +183,23 @@ def resolve_upstream_skill_path(skill_id, skills_root):
     if namespace == "mattpocock":
         base = skills_root / "mattpocock-skills" / "skills"
         if base.is_dir():
+            preferred_names = ("engineering", "productivity")
+            candidates = []
+            seen = set()
+            for name in preferred_names:
+                cat_dir = base / name
+                if cat_dir.is_dir():
+                    candidates.append(cat_dir)
+                    seen.add(name)
             for category_dir in sorted(base.iterdir()):
-                if not category_dir.is_dir():
+                if (
+                    not category_dir.is_dir()
+                    or category_dir.name in seen
+                    or category_dir.name == "deprecated"
+                ):
                     continue
+                candidates.append(category_dir)
+            for category_dir in candidates:
                 candidate = category_dir / slug / "SKILL.md"
                 if candidate.is_file():
                     return candidate
