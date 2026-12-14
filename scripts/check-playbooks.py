@@ -53,6 +53,8 @@ ALLOWED_RUNNER_KEYS = frozenset({"engine", "model", "effort"})
 ALLOWED_PLAYBOOK_OVERRIDE_KEYS = frozenset({"readonly_consult"})
 ALLOWED_CONSULT_KEYS = frozenset({"id", "skill", "interaction_mode", "runner", "scope"})
 ALLOWED_INTERACTION_MODES = frozenset({"readonly_parallel", "lead_interactive"})
+MAX_PATCH_PLAYBOOK_LINES = 25
+MAX_STANDALONE_PLAYBOOK_LINES = 45
 
 
 def flat(text):
@@ -269,6 +271,16 @@ def check_playbook_dir(playbooks_dir, label_prefix, *, bundled_dir, skills_root,
             problems.append(f'{rel_label}: its frontmatter needs a "when:" line')
 
         extends_stems = parse_extends(front)
+        line_count = len(text.splitlines())
+        is_patch = bool(extends_stems)
+        max_lines = MAX_PATCH_PLAYBOOK_LINES if is_patch else MAX_STANDALONE_PLAYBOOK_LINES
+        if line_count > max_lines:
+            kind = "extends patch playbook" if is_patch else "standalone playbook"
+            problems.append(
+                f"{rel_label}: {kind} has {line_count} lines, exceeding prose budget of {max_lines} lines "
+                "(move mechanical rules into deterministic checks or trim redundant prose)"
+            )
+
         bases = []
         for stem in extends_stems:
             if "/" in stem or "\\" in stem or not STEM_RE.match(stem):
@@ -538,7 +550,7 @@ def build_arg_parser():
         prog="check-playbooks.py",
         description=(
             "Validate .agents/playbooks/*.md patches against pinned pstack playbooks, "
-            "verify referenced upstream skills, and validate optional personal user config."
+            "enforce prose line budgets, verify referenced upstream skills, and validate optional personal user config."
         ),
     )
     parser.add_argument(

@@ -50,7 +50,7 @@ class TestCheckPlaybooks(unittest.TestCase):
         self.assertEqual(res_full.returncode, 0, res_full.stderr)
         payload = json.loads(res_full.stdout)
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["playbooks_checked"], 5)
+        self.assertEqual(payload["playbooks_checked"], 6)
         self.assertIn("addyosmani/api-and-interface-design", payload["referenced_skills"])
         self.assertIn("mattpocock/code-review", payload["referenced_skills"])
         self.assertIn("pstack/blast-radius", payload["referenced_skills"])
@@ -73,10 +73,17 @@ class TestCheckPlaybooks(unittest.TestCase):
             "mattpocock/handoff",
         ):
             self.assertIn(impl_skill, payload["referenced_skills"])
+        for retro_skill in (
+            "pstack/correct",
+            "pstack/reflect",
+            "mattpocock/retro",
+            "mattpocock/improve-codebase-architecture",
+        ):
+            self.assertIn(retro_skill, payload["referenced_skills"])
 
         res_offline = run_check_playbooks(["--offline", "--no-user-config"])
         self.assertEqual(res_offline.returncode, 0, res_offline.stderr)
-        self.assertIn("5 playbooks, offline syntax", res_offline.stdout)
+        self.assertIn("6 playbooks, offline syntax", res_offline.stdout)
 
     def test_standalone_playbook_validation_cases(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -198,6 +205,77 @@ class TestCheckPlaybooks(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("invalid extends target", res.stderr)
 
+    def test_prose_budget_gate_and_retro_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pb_dir = Path(tmp) / "playbooks"
+            pb_dir.mkdir()
+
+            def build_lines(header_lines, total_lines):
+                body_count = total_lines - len(header_lines)
+                return "\n".join(header_lines + [f"Note line {i}." for i in range(body_count)]) + "\n"
+
+            # 1. Extends patch playbook at exact budget (25 lines) passes full & offline
+            patch_header = [
+                "---",
+                "extends: feature",
+                "when: Testing exact patch line budget.",
+                "---",
+                "",
+                "# Patch",
+                '- **In** "Verify on the matching surface." Run local checks.',
+            ]
+            patch_file = pb_dir / "feature-patch.md"
+            patch_file.write_text(build_lines(patch_header, 25), encoding="utf-8")
+            for extra in ([], ["--offline"]):
+                res = run_check_playbooks(["--playbooks-dir", str(pb_dir), "--no-user-config", *extra])
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+            # 2. Extends patch playbook over budget (26 lines) fails full & offline with actionable message
+            patch_file.write_text(build_lines(patch_header, 26), encoding="utf-8")
+            for extra in ([], ["--offline"]):
+                res = run_check_playbooks(["--playbooks-dir", str(pb_dir), "--no-user-config", *extra])
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("feature-patch.md", res.stderr)
+                self.assertIn("26 lines", res.stderr)
+                self.assertIn("25 lines", res.stderr)
+                self.assertIn("deterministic checks", res.stderr)
+            patch_file.unlink()
+
+            # 3. Standalone retro playbook at exact budget (45 lines) passes full & offline
+            retro_header = [
+                "---",
+                "extends:",
+                "when: Testing exact standalone retro line budget.",
+                "---",
+                "",
+                "# Retro",
+                "Route via `pstack/correct`, `mattpocock/retro`, `mattpocock/improve-codebase-architecture`, `pstack/reflect`, `playbooks/refactoring.md`.",
+            ]
+            retro_file = pb_dir / "retro.md"
+            retro_file.write_text(build_lines(retro_header, 45), encoding="utf-8")
+            for extra in ([], ["--offline"]):
+                res = run_check_playbooks(["--playbooks-dir", str(pb_dir), "--no-user-config", *extra])
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+            # 4. Standalone retro playbook over budget (46 lines) fails full & offline with actionable message
+            retro_file.write_text(build_lines(retro_header, 46), encoding="utf-8")
+            for extra in ([], ["--offline"]):
+                res = run_check_playbooks(["--playbooks-dir", str(pb_dir), "--no-user-config", *extra])
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("retro.md", res.stderr)
+                self.assertIn("46 lines", res.stderr)
+                self.assertIn("45 lines", res.stderr)
+                self.assertIn("deterministic checks", res.stderr)
+
+            # 5. Standalone retro playbook with invalid skill reference fails full mode
+            retro_file.write_text(
+                "---\nextends:\nwhen: Testing bad retro skill.\n---\n\nLoad `pstack/nonexistent-retro-skill`.\n",
+                encoding="utf-8",
+            )
+            res_bad_skill = run_check_playbooks(["--playbooks-dir", str(pb_dir), "--no-user-config"])
+            self.assertNotEqual(res_bad_skill.returncode, 0)
+            self.assertIn("pstack/nonexistent-retro-skill", res_bad_skill.stderr)
+
     def test_user_config_valid_invalid_and_isolation(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -237,6 +315,15 @@ class TestCheckPlaybooks(unittest.TestCase):
                                     {
                                         "id": "shape_second_opinion",
                                         "skill": "team/custom",
+                                        "interaction_mode": "readonly_parallel",
+                                    }
+                                ]
+                            },
+                            "retro": {
+                                "readonly_consult": [
+                                    {
+                                        "id": "retro_second_opinion",
+                                        "skill": "mattpocock/retro",
                                         "interaction_mode": "readonly_parallel",
                                     }
                                 ]
@@ -353,7 +440,7 @@ class TestInitRepo(unittest.TestCase):
             self.assertIn(".agents/skills/verify/SKILL.md", res.stdout)
             self.assertFalse((target / ".agents" / "skills" / "verify").exists())
 
-            for name in ("shape.md", "feature.md", "bug-fix.md", "refactoring.md", "opening-a-pr.md"):
+            for name in ("shape.md", "feature.md", "bug-fix.md", "refactoring.md", "opening-a-pr.md", "retro.md"):
                 self.assertTrue((target / ".agents" / "playbooks" / name).is_file(), name)
 
             verify_sh = target / "scripts" / "verify-local.sh"
@@ -366,6 +453,7 @@ class TestInitRepo(unittest.TestCase):
             self.assertIn("poteto-mode", agents_text)
             self.assertIn(".agents/playbooks/", agents_text)
             self.assertIn("shape.md", agents_text)
+            self.assertIn("retro.md", agents_text)
             self.assertIn(".spec.md", agents_text)
 
             copied_shape = (target / ".agents" / "playbooks" / "shape.md").read_text(encoding="utf-8")
@@ -386,6 +474,14 @@ class TestInitRepo(unittest.TestCase):
             self.assertIn("pstack/maintain-verification-skill", copied_pr)
             self.assertIn("pstack/bro", copied_pr)
             self.assertIn("pstack/ketchup", copied_pr)
+            self.assertIn(".agents/playbooks/retro.md", copied_pr)
+
+            copied_retro = (target / ".agents" / "playbooks" / "retro.md").read_text(encoding="utf-8")
+            self.assertIn("pstack/correct", copied_retro)
+            self.assertIn("mattpocock/retro", copied_retro)
+            self.assertIn("no-prose", copied_retro)
+            self.assertIn("mattpocock/improve-codebase-architecture", copied_retro)
+            self.assertIn("pstack/reflect", copied_retro)
 
             gitignore_lines = (target / ".gitignore").read_text(encoding="utf-8").splitlines()
             self.assertIn("/.audit/", gitignore_lines)
@@ -405,6 +501,7 @@ class TestInitRepo(unittest.TestCase):
                 ".agents/playbooks/bug-fix.md",
                 ".agents/playbooks/refactoring.md",
                 ".agents/playbooks/opening-a-pr.md",
+                ".agents/playbooks/retro.md",
             ):
                 content = (target / rel).read_text(encoding="utf-8")
                 self.assertNotIn(str(REPO_ROOT), content, rel)

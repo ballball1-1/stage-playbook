@@ -5,7 +5,7 @@
 
 ## 1. 背景与分层定位
 
-Stage Playbook 切至路线 A 后，团队共享规则收敛为固定版本的 `pstack/poteto-mode` 与 5 份受版本控制的团队标准剧本（[`.agents/playbooks/`](../.agents/playbooks/)：独立模糊需求起手剧本 `shape.md` + 4 份原生 `extends` 补丁）。不同开发者在个人机器上仍会有跨引擎与多模型偏好——例如编码切片用 `codex + gpt`，复杂缺陷与评审用 `claude + opus`，需求追问或只读第二意见用 `pi + gemini`。
+Stage Playbook 切至路线 A 后，团队共享规则收敛为固定版本的 `pstack/poteto-mode` 与 6 份受版本控制的团队标准剧本（[`.agents/playbooks/`](../.agents/playbooks/)：需求设计起手路由 `shape.md` + 4 份原生 `extends` 补丁 + 按需复盘进化路由 `retro.md`）。不同开发者在个人机器上仍会有跨引擎与多模型偏好——例如编码切片用 `codex + gpt`，复杂缺陷与评审用 `claude + opus`，需求追问或只读第二意见用 `pi + gemini`。
 
 为了不把个人偏好写进团队仓库，同时不重造一套桌面 ADE，继续坚持两层职责边界：
 
