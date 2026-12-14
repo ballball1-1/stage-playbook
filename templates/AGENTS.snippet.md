@@ -21,7 +21,8 @@
 
 - 依赖预检：`<STAGE_PLAYBOOK_DIR>/scripts/fetch-skills.sh --check`
 - 剧本与 Skill 校验：`<STAGE_PLAYBOOK_DIR>/scripts/check-playbooks.py --root .`
-- 过程留痕与原型：设计 Spec `.audit/<slug>.spec.md`、垂直切片 `.audit/<slug>/tickets/*.md`、任务清单 `.audit/<slug>.todo.md`、决策轨迹 `.audit/<slug>.tsv` 与一次性原型 `.audit/prototypes/` 均落盘于已被 `.gitignore` 忽略的 `.audit/` 目录，可用 `<STAGE_PLAYBOOK_DIR>/scripts/dashboard.py` 本地只读预览。
+- 双层验证与 TDD：静态快验跑 `<VERIFY_CMD>`；真实表面实证统一用 `.agents/skills/verify/SKILL.md`（涉 UI/CLI/服务交互且缺失时先用 `pstack/create-verification-skill` 生成并实跑 1 条路径）；外部可观察行为功能用 `mattpocock/tdd`、可复现缺陷用 `pstack/tdd` 红测先行（纯文档/配置/脚手架豁免）。
+- 留痕与交接：Spec `.audit/<slug>.spec.md`、Tickets `.audit/<slug>/tickets/*.md`、清单 `.audit/<slug>.todo.md`、决策轨迹 `.audit/<slug>.tsv` 与原型 `.audit/prototypes/` 均落被忽略的 `.audit/`（可用 `<STAGE_PLAYBOOK_DIR>/scripts/dashboard.py` 预览）；跨会话/跨模型交接用 `mattpocock/handoff` 写 `$TMPDIR` 指针（不落 `.audit/`）。
 
 ## 自治边界与不可逆动作审批门禁
 

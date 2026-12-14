@@ -63,12 +63,13 @@ resolve_playbook_dir() {
    - `addyosmani/*` → `$PLAYBOOK_DIR/.workflow-skills/addyosmani-agent-skills/skills/<name>/SKILL.md`
    - `mattpocock/*` → `$PLAYBOOK_DIR/.workflow-skills/mattpocock-skills/skills/*/<name>/SKILL.md`
    - `pstack/*` → `$PLAYBOOK_DIR/.workflow-skills/pstack-claude/plugins/pstack/skills/<name>/SKILL.md`
-4. **过程留痕落 `.audit/`**：设计契约落 `.audit/<slug>.spec.md`、大需求垂直切片落 `.audit/<slug>/tickets/01-*.md`（仅用户显式要求时同步 GitHub Issue）；执行清单写入 `.audit/<slug>.todo.md`、决策轨迹写入 `.audit/<slug>.tsv`、一次性原型放在 `.audit/prototypes/`（均已由 `.gitignore` 忽略，严禁提交）。
+4. **双层验证与 TDD / 交接**：静态快验必跑 `./scripts/verify-local.sh`；真实表面实证统一约定在业务仓 `.agents/skills/verify/SKILL.md`（涉 UI/CLI/服务交互且缺失时开工前用 `pstack/create-verification-skill` 生成并实跑通 1 条路径；已有时改完必跑并保留证据；改动用户可见交互或入口后按 `pstack/maintain-verification-skill` 同步功能地图）。有外部行为接缝的功能按 `mattpocock/tdd` 垂直切片红测先行，可复现缺陷按 `pstack/tdd` 写最小失败复现测试（纯文档/配置/脚手架豁免）。上下文快满或切 Ticket/换模型时用 `mattpocock/handoff` 写脱敏指针至 `$TMPDIR`（不落 `.audit/`）。
+5. **过程留痕落 `.audit/`**：设计契约落 `.audit/<slug>.spec.md`、大需求垂直切片落 `.audit/<slug>/tickets/01-*.md`（仅用户显式要求时同步 GitHub Issue）；执行清单写入 `.audit/<slug>.todo.md`、决策轨迹写入 `.audit/<slug>.tsv`、一次性原型放在 `.audit/prototypes/`（均已由 `.gitignore` 忽略，严禁提交）。向人类对齐进展或去黑话时可按需调用 `pstack/ketchup` 或 `pstack/bro`。
 
 ## 4. 可选个人跨引擎覆盖与本地看板
 
 - **个人覆盖配置（可选）**：支持 `--user-config PATH` > `$STAGE_PLAYBOOK_USER_CONFIG` > `~/.stage-playbook.json` 声明个人 `roles` 引擎/模型/推理强度映射、`extra_skills` 与只读多模型咨询（`playbooks.<name>.readonly_consult`），`check-playbooks.py` 会自动校验其 Schema 与不变量；跨引擎派发失败须如实标注降级原因，不得冒充跨模型多样性。
-- **本地 `.audit/` 看板（只读）**：
+- **本地 `.audit/` 看板（只读，含各仓 `.agents/skills/verify/SKILL.md` 就绪态检测）**：
 
 ```sh
 "$PLAYBOOK_DIR/scripts/dashboard.py"

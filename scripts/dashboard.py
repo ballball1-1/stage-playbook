@@ -438,9 +438,56 @@ def root_display_label(audit_dir):
     return resolved.name or "audit"
 
 
+def detect_verify_skill(audit_dir):
+    resolved = audit_dir.resolve()
+    repo_root = resolved.parent
+    verify_dir = repo_root / ".agents" / "skills" / "verify"
+    skill_file = verify_dir / "SKILL.md"
+    rel_skill_path = ".agents/skills/verify/SKILL.md"
+    if not skill_file.is_file():
+        return {
+            "ready": False,
+            "skill_path": rel_skill_path,
+            "feature_count": 0,
+            "features": [],
+            "updated_at": None,
+        }
+
+    features_dir = verify_dir / "features"
+    feature_names = []
+    mtimes = [iso_mtime(skill_file)]
+    if features_dir.is_dir():
+        try:
+            entries = sorted(os.scandir(features_dir), key=lambda e: e.name.lower())
+        except OSError:
+            entries = []
+        for entry in entries:
+            name = entry.name
+            if name.startswith(".") or not name.lower().endswith(".md"):
+                continue
+            if name.lower() == "readme.md":
+                continue
+            try:
+                if entry.is_file():
+                    feature_names.append(Path(name).stem)
+                    mtimes.append(iso_mtime(Path(entry.path)))
+            except OSError:
+                continue
+
+    valid_mtimes = [ts for ts in mtimes if ts]
+    return {
+        "ready": True,
+        "skill_path": rel_skill_path,
+        "feature_count": len(feature_names),
+        "features": feature_names,
+        "updated_at": max(valid_mtimes) if valid_mtimes else None,
+    }
+
+
 def scan_audit_snapshot(audit_dirs, *, mode="live"):
     multi_root = len(audit_dirs) > 1
     seen_roots = set()
+    sources = []
     grouped = []
     prototypes = []
 
@@ -454,6 +501,12 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
         seen_roots.add(real_root)
 
         r_label = root_display_label(audit_dir)
+        sources.append(
+            {
+                "label": r_label,
+                "verify_skill": detect_verify_skill(audit_dir),
+            }
+        )
         sensitive = [audit_dir, real_root, audit_dir.parent, audit_dir.resolve().parent]
         slug_map = {}
 
@@ -537,6 +590,8 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
         "prototypes_total": len(prototypes),
         "specs_total": 0,
         "tickets_total": 0,
+        "verify_skills_ready": sum(1 for src in sources if src["verify_skill"]["ready"]),
+        "verify_skills_total": len(sources),
     }
 
     for item in grouped:
@@ -677,6 +732,7 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
         "mode": mode,
         "generated_at": generated_at,
         "counts": counts,
+        "sources": sources,
         "tasks": tasks,
         "prototypes": prototypes,
         "details_by_id": details_by_id,
@@ -732,6 +788,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   button:hover { background: var(--subtle); }
   button.active { background: var(--blue-bg); color: var(--blue); border-color: var(--blue-border); }
   .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .sources-bar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+  .source-card { flex: 1 1 280px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; }
+  .source-meta { font-size: 12px; color: var(--text-2); word-break: break-word; }
   .stat-tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; text-align: left; }
   .stat-label { font-size: 12px; color: var(--muted); }
   .stat-value { font-size: 24px; font-weight: 700; margin-top: 2px; }
@@ -812,6 +871,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
   </header>
   <div id="error-banner" class="banner-error" hidden></div>
+  <section id="sources-bar" class="sources-bar" hidden></section>
   <section id="stats-grid" class="stats-grid"></section>
   <section class="toolbar">
     <div id="filter-pills" class="filter-pills"></div>
@@ -931,6 +991,40 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     const isStatic = mode === "static";
     document.getElementById("refresh-btn").hidden = isStatic;
     document.getElementById("auto-btn").hidden = isStatic;
+  }
+
+  function renderSources() {
+    const bar = document.getElementById("sources-bar");
+    clearNode(bar);
+    const sources = (state.snapshot && state.snapshot.sources) || [];
+    if (sources.length === 0) {
+      bar.hidden = true;
+      return;
+    }
+    bar.hidden = false;
+    sources.forEach(function (src) {
+      const card = el("div", { className: "source-card" });
+      card.appendChild(el("span", { className: "badge neutral" }, src.label || "repo"));
+      const vs = src.verify_skill || { ready: false, feature_count: 0, features: [] };
+      if (vs.ready) {
+        const count = vs.feature_count || 0;
+        card.appendChild(el("span", { className: "badge done" }, "实证驱动：已就绪（" + count + " 项功能映射）"));
+        const detail = vs.features && vs.features.length > 0
+          ? "features: " + vs.features.join(", ")
+          : (vs.skill_path || ".agents/skills/verify/SKILL.md");
+        card.appendChild(el("span", { className: "source-meta mono" }, detail));
+      } else {
+        card.appendChild(el("span", { className: "badge pending" }, "实证驱动：未配置"));
+        card.appendChild(
+          el(
+            "span",
+            { className: "source-meta" },
+            "未检测到 .agents/skills/verify/SKILL.md（涉 UI/CLI/服务交互时可用 pstack/create-verification-skill 生成）"
+          )
+        );
+      }
+      bar.appendChild(card);
+    });
   }
 
   function renderStats() {
@@ -1208,6 +1302,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
   function renderAll() {
     renderTopbar();
+    renderSources();
     renderStats();
     renderFilters();
     renderCards();
@@ -1315,6 +1410,7 @@ def make_handler(store):
                         "mode": snapshot["mode"],
                         "generated_at": snapshot["generated_at"],
                         "counts": snapshot["counts"],
+                        "sources": snapshot["sources"],
                         "tasks": snapshot["tasks"],
                         "prototypes": snapshot["prototypes"],
                     },
@@ -1405,7 +1501,8 @@ def build_arg_parser():
         description=(
             "Zero-dependency local .audit/ visual dashboard for Stage Playbook. "
             "Scans poteto-mode <slug>.spec.md specs, <slug>/tickets/*.md vertical slices, "
-            "<slug>.todo.md checklists, <slug>.tsv decision trails, and .audit/prototypes/."
+            "<slug>.todo.md checklists, <slug>.tsv decision trails, .audit/prototypes/, "
+            "and each repo's .agents/skills/verify/SKILL.md readiness."
         ),
     )
     parser.add_argument(

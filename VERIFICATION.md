@@ -203,3 +203,21 @@
   - 仓库根目录执行 `./scripts/verify-local.sh`：`ALL PASS (6/6)`（`check-playbooks` 通过 5 份标准剧本 + 14 项上游 Skill + `pstack/poteto-mode`；`test-playbook` 10/10 `OK` 含 `jsc` 内联 JS 语法与 `127.0.0.1` 只读 HTTP 实测；`privacy-scan` 24 个跟踪文件零匹配）。
   - `/tmp` 独立空目录执行 `<repo>/scripts/verify-local.sh`：`ALL PASS (6/6)`；离线模式 `./scripts/check-playbooks.py --offline --no-user-config` 返回退出码 `0`（`5 playbooks, offline syntax`）。
 - 验证边界说明：本轮验证在 macOS `/bin/sh`、Python 3.9.6 环境下完成仓内与 `/tmp` 空目录双路 6 步快验、10 组单元测试及离线校验；远端 `ubuntu-latest` Linux CI 随本分支 PR 触发核验。
+
+## 任务实施段设计升级（1A / 2A / 3B / 4A：双层验证、按接缝 TDD、`$TMPDIR` 交接与看板实证驱动联动）
+
+- 在分支 `feat/impl-verify-tdd-handoff`（基于 `main` `925f3f4`）落地任务实施段设计升级（零向后兼容、严守 `no-prose`）：
+  - **4 份 `extends` 团队剧本升级**（保留全部上游直引号原句锚点精确匹配）：
+    - [.agents/playbooks/feature.md](.agents/playbooks/feature.md)：接入 1A（验证先行：任务涉 UI/CLI/服务交互且缺 `.agents/skills/verify/SKILL.md` 时开工前先用 `pstack/create-verification-skill` 生成并端到端实跑 1 条路径；改完必跑 `./scripts/verify-local.sh` + 实证驱动并保留证据）、2A（涉及外部可观察行为逻辑或 Spec Testing Seams 时按 `mattpocock/tdd` 垂直切片红测先行，纯文档/配置/脚手架豁免）与 3B（上下文快满/切 Ticket/换模型时调用 `mattpocock/handoff` 写脱敏路径指针至 `$TMPDIR`，不落 `.audit/`）。
+    - [.agents/playbooks/bug-fix.md](.agents/playbooks/bug-fix.md)：保留原生 `Focused-fix exception`，明确可复现低成本测试路径缺陷优先用 `pstack/tdd` 先写最小失败复现测试再修，并在存在 `.agents/skills/verify/SKILL.md` 时同步真实表面实证。
+    - [.agents/playbooks/refactoring.md](.agents/playbooks/refactoring.md)：除行为等价钉子与 `./scripts/verify-local.sh` 外，在存在 `.agents/skills/verify/SKILL.md` 时同步在真实表面证明外部行为未变。
+    - [.agents/playbooks/opening-a-pr.md](.agents/playbooks/opening-a-pr.md)：`## Verification` 附实证驱动结果并在改动用户可见交互/入口时提示按 `pstack/maintain-verification-skill` 同步功能地图；`local_ready` 汇报要求先用大白话给一句结论与待拍板项（按需用 `pstack/bro` / `pstack/ketchup` 同步人类）。
+  - **看板、接入脚本与测试联动（4A）**：
+    - [scripts/dashboard.py](scripts/dashboard.py)：增量只读检测每个 `--audit-dir` 对应仓库根目录下 `.agents/skills/verify/SKILL.md` 与 `features/*.md`（排除 `README.md` 与隐藏文件，缺失 `SKILL.md` 时不误判就绪），在 `/api/overview`、顶部来源栏（纯 `textContent` 防 XSS，展示「实证驱动：已就绪（N 项功能映射）/ 未配置」）与 `--export-html` 静态导出中零宿主路径泄露展示；严守 3B 不扫描 `.handoff.md`。
+    - [scripts/init-repo.sh](scripts/init-repo.sh)：接入完成输出（含 `--dry-run`）新增引导提示，建议含 UI/CLI/服务交互的仓库开工前用 `pstack/create-verification-skill` 生成 `.agents/skills/verify/SKILL.md`，不生成空 `verify` Skill。
+    - [scripts/test-playbook.py](scripts/test-playbook.py)：扩充至 11 组 `unittest`，覆盖全部 21 项上游 Skill 解析、`init-repo.sh` 引导输出与不生成空 `verify` Skill 断言、`dashboard.py` `.agents/skills/verify/SKILL.md` 就绪/未配置/XSS 转义/脱敏/导出与 3B 不扫描 `.handoff.md` 断言，以及 `jsc` 内联 JS 语法校验与 `127.0.0.1` 只读 HTTP 实测。
+  - **精简文档同步**：同步更新 [skill-candidates.md](skill-candidates.md)、[skills/stage-playbook/SKILL.md](skills/stage-playbook/SKILL.md)、[templates/AGENTS.snippet.md](templates/AGENTS.snippet.md)、[AGENTS.md](AGENTS.md) 与 [README.md](README.md)。
+- **实测结果（macOS、Python 3.9.6、`/bin/sh`）**：
+  - 仓库根目录执行 `./scripts/verify-local.sh`：`ALL PASS (6/6)`（`check-playbooks` 通过 5 份标准剧本 + 21 项上游 Skill + `pstack/poteto-mode`；`test-playbook` 11/11 `OK` 含 `jsc` 内联 JS 语法与 `127.0.0.1` 只读 HTTP 实测；`privacy-scan` 24 个跟踪文件零匹配）。
+  - `/tmp` 独立空目录执行 `<repo>/scripts/verify-local.sh`：`ALL PASS (6/6)`；离线模式 `./scripts/check-playbooks.py --offline --no-user-config` 返回退出码 `0`（`5 playbooks, offline syntax`）。
+- 验证边界说明：本轮验证在 macOS `/bin/sh`、Python 3.9.6 环境下完成仓内与 `/tmp` 空目录双路 6 步快验、11 组单元测试及离线校验；远端 `ubuntu-latest` Linux CI 随本分支 PR 触发核验。

@@ -27,7 +27,8 @@
   - `.agents/playbooks/bug-fix.md`（`extends: bug-fix`）
   - `.agents/playbooks/refactoring.md`（`extends: refactoring`）
   - `.agents/playbooks/opening-a-pr.md`（`extends: opening-a-pr`）
-- 过程留痕（`<slug>.spec.md`、`<slug>/tickets/*.md`、`<slug>.todo.md`、`<slug>.tsv`）与一次性原型（`prototypes/`）统一落盘于 `.audit/`，可用只读看板 `./scripts/dashboard.py` 本地预览或导出离线单文件 HTML。
+- 双层验证与交接：静态快验跑 `./scripts/verify-local.sh`；业务仓真实表面实证统一置于 `.agents/skills/verify/SKILL.md`（`pstack/create-verification-skill` 生成、`pstack/maintain-verification-skill` 维护）；跨会话交接由 `mattpocock/handoff` 写 `$TMPDIR` 指针，不落 `.audit/`。
+- 过程留痕（`<slug>.spec.md`、`<slug>/tickets/*.md`、`<slug>.todo.md`、`<slug>.tsv`）与一次性原型（`prototypes/`）统一落盘于 `.audit/`，可用只读看板 `./scripts/dashboard.py` 本地预览（含 `.agents/skills/verify/SKILL.md` 就绪态）或导出离线单文件 HTML。
 
 ## 自治边界与不可逆动作审批门禁
 
