@@ -1,30 +1,32 @@
 ---
 extends:
-when: Starting from a fuzzy idea, rough pain point, or unclear request where the problem, constraints, acceptance, or right next playbook are not yet settled.
+when: Starting from an unshaped idea, fuzzy pain point, or unclear request where problem framing, terminology, testing seams, or execution scope are not yet locked into a clean spec.
 ---
 
-# Shape (模糊需求起手)
+# Shape (需求设计起手路由)
 
-**职责与边界**：把模糊念头压缩成半页「起手定焦卡（问题 + 范围做/不做 + 硬约束 + 可观察验收 + 下一跳路由）」。本剧本不写正式代码、不画函数签名、不拆实现切片。
+**定位与原则**：极轻的需求设计路由器，与手动显式点名并存（零常驻上下文税，用户可随时直接点名调用下述任意 Skill）。本剧本不写正式代码，也不在杂乱讨论窗口直接开工，最终收口为干净的本地契约后切入新上下文执行。
 
-**逃生门**：若问题、范围与验收已经一眼清晰，一句话说明并跳过本剧本，直接进入 `playbooks/feature.md`、`playbooks/bug-fix.md` 或 `playbooks/refactoring.md`（极小改动直接修改并跑通本地快验）。
+**逃生门**：若问题、范围、约束与可观察验收已经一眼清晰且单次改动可闭环，一句话说明并跳过本剧本，直接进入 `playbooks/feature.md`、`playbooks/bug-fix.md` 或 `playbooks/refactoring.md`。
 
-1. **静默摸底**：先不提问，只读扫描相关代码、文档、近期提交与仓库约束；遇到仓库外的产品、协议或上游 API 概念时，先顺手做一次只读外部事实检索，再出 0 号草稿，绝不拿能自己查清的事实去打扰用户。
-2. **一轮定焦（0 号草稿 + 严格最多 1 轮提问）**：
-   - 用自己的话给出带假设的 0 号草稿，包含问题陈述、初步做/不做、已知硬约束与可观察验收标准。
-   - 把剩余核心雾点分为三类处理：
-     - **`[意图雾]`（产品或业务取舍）**：随 0 号草稿一次性抛最多 2~3 个高杠杆问题，每题带选项与默认推荐；**严格最多问这一轮**，后续不再连环追问（未显式推翻的默认按推荐项推进）。
-     - **`[手感雾]`（UI、交互或状态流）**：不在文字里空聊，直接记为下一跳 `playbooks/prototype.md` 要回答的问题。
-     - **`[技术雾]`（可行性或影响面）**：能当场查清的直接回填约束；需深度核实的记为下一跳 `playbooks/investigation.md` 要验证的假设。
-3. **收口起手定焦卡与按需落盘**：
-   - 吸收用户回复（若无 `[意图雾]` 则直接收口），在对话中输出最终半页定焦卡：问题、范围边界（本次做与明确不做）、硬约束、可观察验收标准、尚未定死的关键问题（如有）、建议下一跳与理由。
-   - **落盘规则**：默认只留在对话里，不新建文件；仅当下一跳进入 `playbooks/prototype.md`、`playbooks/multi-phase-plan.md` 或需要长任务/跨会话交接时，才落盘到 `.audit/<slug>.shape.md`（已被 `.gitignore` 忽略，严禁提交）。
-4. **确定性出口分流**：
+1. **静默摸底**：先不提问，只读扫描相关代码、文档、近期提交与仓库约束；遇到仓库外的产品、协议或上游 API 概念时先做只读外部事实检索，绝不拿能自己查清的事实去打扰用户。
+2. **起手二分（二选一）**：
+   - **能说清需求** → 加载 `pstack/in-your-own-words`，一次复述用户目标及拟用技术方案与核心流程，1 轮抓出大方向偏差（如选错承载层或权限过重），避免无谓连环追问。
+   - **说不清需求** → 加载 `mattpocock/grilling`，沿设计树前沿分轮推进：所有环境事实交由子代理自查，只向用户抛带默认推荐项的选择题，控住主脉节奏防问百题（未显式推翻的默认按推荐推进）。
+3. **按雾拔刀（按卡点触发，绝不默认全跑）**：
+   - **领域陌生 / 缺专家词** → `pstack/reframe`（补齐业内术语与相邻领域先例，再用专业词重写需求）。
+   - **方向有但太浅 / 拉高架构或性能上限** → `pstack/sharpen`（做深不做大；凡能靠实验或原型裁决的选择由 Agent 先试完给推荐，只把实验定不了的产品偏好留给人）。
+   - **交互、布局或状态流手感未定** → `playbooks/prototype.md`（在 `.audit/prototypes/` 产出抛弃式可点原型）。
+   - **技术可行性或上游契约未摸透** → `playbooks/investigation.md`（只读查清并给一屏路线利弊表）。
+4. **上下文硬切割（统一出口）**：
+   - 吸收 `mattpocock/to-spec` 精华，不再追问，把已确认共识收口落盘为 `.audit/<slug>.spec.md`（已被 `.gitignore` 忽略，严禁提交；仅用户显式要求时才同步 GitHub Issue）。
+   - Spec 必备五项：问题与明确不做、领域术语表、最高测试接缝（Testing Seams，越少越好，理想为 1 个外部观测面）与可观察验收标准、关键决策（**不写易过期的文件路径与普通源码**；仅允许裁剪内联原型验证过的状态机、Schema 或类型切片并注明来源）、自拆台短板。
+   - **硬约束**：落盘后停止在当前杂乱讨论窗口继续写代码，交由新开的干净上下文消费契约。
+5. **规模分流**：
 
-| 当前状态 | 下一跳 | 交接物与后续衔接 |
+| 当前状态与规模 | 下一跳 | 交接物与后续衔接 |
 | --- | --- | --- |
-| 问题、约束与验收已清，交互、布局或状态流手感未定 | `playbooks/prototype.md` | 带定焦卡与 1~2 个手感问题在 `.audit/prototypes/` 出可点原型，选定方向后带「定焦卡 + 原型结论」直进 `playbooks/feature.md` |
-| 问题、约束与验收已清，技术可行性、影响面或上游契约未摸透 | `playbooks/investigation.md` | 只读查清并给出一屏路线利弊表，拍板路线后进 `playbooks/feature.md` 或 `playbooks/multi-phase-plan.md` |
-| 问题、约束、验收、形态与技术方向全清，单次改动可闭环 | `playbooks/feature.md` | 带着完整定焦卡切入不打扰模式（自主架构、切片与测试计划 → 一屏拍板 → 施工 → 验证 → `local_ready`） |
-| 方向全清，但改动跨多模块或多 PR，不能一次闭环 | `playbooks/multi-phase-plan.md` | 先拆出第一刀 MVP 与多 PR 依赖图，再逐个 PR 走 `playbooks/feature.md` |
-| 理清问题与约束后，现有能力够用或投入不值回报 | `drop` | 写明放弃理由果断止损，不写代码 |
+| 共识已定，单会话 / 单 PR 可闭环 | `playbooks/feature.md` | 新开干净上下文直接消费 `.audit/<slug>.spec.md` 进入架构、实现与验证，不再重复写拍板包 |
+| 共识已定，但超单会话容量或跨多 PR | `playbooks/multi-phase-plan.md` | 吸收 `mattpocock/to-tickets` 精华拆 `.audit/<slug>/tickets/01-<slice>.md`（tracer-bullet 垂直切片 + 显式 `Blocked by` 依赖边，每张可装入单次干净上下文；宽重构例外走 expand–contract），按无阻塞前沿逐张进干净上下文走 `playbooks/feature.md` |
+| 仍有关键技术未知需深度核实 | `playbooks/investigation.md` | 只读查清并回填约束后再定型 `.audit/<slug>.spec.md` |
+| 现有能力够用或投入不值回报 | `drop` | 写明止损理由果断放弃，不写代码 |

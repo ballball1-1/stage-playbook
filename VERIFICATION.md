@@ -190,3 +190,16 @@
   - 仓库根目录执行 `./scripts/verify-local.sh`：`ALL PASS (6/6)`（`check-playbooks` 通过 5 份标准剧本 + 9 项补丁 Skill + `pstack/poteto-mode`；`test-playbook` 10/10 `OK` 含 `jsc` 内联 JS 语法与 `127.0.0.1` 只读 HTTP 实测；`privacy-scan` 24 个跟踪文件零匹配）。
   - `/tmp` 独立空目录执行 `<repo>/scripts/verify-local.sh`：同样 `ALL PASS (6/6)`；离线模式 `./scripts/check-playbooks.py --offline --no-user-config` 返回退出码 `0`（`5 playbooks, offline syntax`）。
 - 验证边界说明：本轮验证覆盖独立剧本正负向静态校验、端到端 `init-repo.sh` 分发、`.audit/<slug>.shape.md` 看板解析/离线导出与全套本地 6 步验证；`shape.md` 此前已在真实模糊需求上完成现场试跑，远端 Linux CI 待用户授权推送分支开 PR 后验证。
+
+## 升级需求设计段与本地 `.audit` Spec / Tickets 闭环（`shape.md` + `feature.md` + `dashboard.py`）
+
+- 在分支 `feat/shape-spec-tickets-design`（基于 `main` `812cdd0`）落地需求设计段升级，同时彻底清退 3 处历史兼容包袱（零向后兼容）：
+  - [.agents/playbooks/shape.md](.agents/playbooks/shape.md)：升级为极轻需求设计起手路由（与手动点名并存、零常驻税，保留清晰需求逃生门与静默摸底），确立「起手二分（`pstack/in-your-own-words` 1 轮复述目标与拟用方案 / `mattpocock/grilling` 子代理查事实 + 推荐选择题）→ 按雾拔刀（`pstack/reframe` / `pstack/sharpen` / `playbooks/prototype.md` / `playbooks/investigation.md`）→ 吸收 `mattpocock/to-spec` 收口 `.audit/<slug>.spec.md` 完成上下文硬切割（不写易过期路径与普通源码，仅允许裁剪内联原型状态机/Schema/类型切片）→ 按规模分流至干净上下文 `playbooks/feature.md` 或吸收 `mattpocock/to-tickets` 拆 `.audit/<slug>/tickets/01-*.md`（tracer-bullet 垂直切片 + `Blocked by` 依赖边，宽重构例外走 expand–contract）进 `playbooks/multi-phase-plan.md`」。
+  - [.agents/playbooks/feature.md](.agents/playbooks/feature.md)：收敛为单轨实现补丁（保留 4 处上游直引号原句锚点精确匹配），直接消费清晰需求或确认过的 `.audit/<slug>.spec.md` / 单张 `.audit/<slug>/tickets/*.md`（移除重复的 `grilling`、原型探索与一屏拍板包双轨写法，统一归 `shape.md`），并让 `mattpocock/code-review` 的 Spec 轴直连 `.spec.md` / Ticket。
+  - [scripts/check-playbooks.py](scripts/check-playbooks.py)：优化 `mattpocock/*` 检索顺序（优先 `skills/engineering/` 与 `skills/productivity/` 并跳过 `deprecated/`），全量与 `--offline --no-user-config` 均验证 5 份标准剧本及全部 14 项上游 Skill（含 6 项需求设计 Skill）。
+  - [scripts/dashboard.py](scripts/dashboard.py) 与 [scripts/test-playbook.py](scripts/test-playbook.py)：只读扫描并展示 `.audit/<slug>.spec.md` 与 `.audit/<slug>/tickets/*.md`（标题、行内/小节 `Blocked by`、状态与验收计数、路径脱敏、纯 `textContent` 防 XSS 与 `--export-html` 静态导出，排除 `prototypes/` 误判），彻底移除旧 `.audit/<slug>.shape.md` 扫描、渲染与兼容测试；单元测试 10 组（含 `jsc` 内联 JS 语法与 `127.0.0.1` 只读 HTTP 实测，并反向断言遗留 `.shape.md` 不再被识别）。
+  - 同步精简更新 [skill-candidates.md](skill-candidates.md)、[skills/stage-playbook/SKILL.md](skills/stage-playbook/SKILL.md)、[templates/AGENTS.snippet.md](templates/AGENTS.snippet.md)、[AGENTS.md](AGENTS.md)、[docs/configurable-stage-runner-design.md](docs/configurable-stage-runner-design.md) 与 [README.md](README.md)（清退 `README.md` 中的 `v0.2.0` 早期五阶段归档说明与全部活文档 `.shape.md` 提及，严守 `no-prose`）。
+- **实测结果（macOS、Python 3.9.6、`/bin/sh`）**：
+  - 仓库根目录执行 `./scripts/verify-local.sh`：`ALL PASS (6/6)`（`check-playbooks` 通过 5 份标准剧本 + 14 项上游 Skill + `pstack/poteto-mode`；`test-playbook` 10/10 `OK` 含 `jsc` 内联 JS 语法与 `127.0.0.1` 只读 HTTP 实测；`privacy-scan` 24 个跟踪文件零匹配）。
+  - `/tmp` 独立空目录执行 `<repo>/scripts/verify-local.sh`：`ALL PASS (6/6)`；离线模式 `./scripts/check-playbooks.py --offline --no-user-config` 返回退出码 `0`（`5 playbooks, offline syntax`）。
+- 验证边界说明：本轮验证在 macOS `/bin/sh`、Python 3.9.6 环境下完成仓内与 `/tmp` 空目录双路 6 步快验、10 组单元测试及离线校验；远端 `ubuntu-latest` Linux CI 随本分支 PR 触发核验。
