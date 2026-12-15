@@ -15,12 +15,12 @@
 <VERIFY_CMD>
 ```
 
-## Stage Playbook 工作流（poteto-mode + 5 份团队标准剧本）
+## Stage Playbook 工作流（poteto-mode + 6 份团队标准剧本）
 
-需求定焦、功能开发、缺陷修复、代码重构与开 PR 优先通过已安装的 `stage-playbook` Skill 进入固定版本的 `poteto-mode` 主流程，并叠加本仓 `.agents/playbooks/` 下的 5 份团队标准剧本（未定型需求先过起手路由 `shape.md` 收口为 `.audit/<slug>.spec.md` 或 `.audit/<slug>/tickets/` 后切干净上下文施工；清晰任务直接叠加 4 份原生 `extends` 补丁 `feature.md`、`bug-fix.md`、`refactoring.md`、`opening-a-pr.md`）：
+按「需求设计 → 任务实施 → 复盘进化」三段闭环，通过已安装的 `stage-playbook` Skill 进入固定版本 `poteto-mode`，并叠加本仓 `.agents/playbooks/` 下的 6 份团队标准剧本（未定型需求先过 `shape.md` 收口 `.audit/<slug>.spec.md` / `tickets/` 后切干净上下文；清晰任务直接走 4 份 `extends` 补丁 `feature.md`、`bug-fix.md`、`refactoring.md`、`opening-a-pr.md`；重复纠错或环境摩擦时按需触发 `retro.md`，不强绑日常小 PR）：
 
 - 依赖预检：`<STAGE_PLAYBOOK_DIR>/scripts/fetch-skills.sh --check`
-- 剧本与 Skill 校验：`<STAGE_PLAYBOOK_DIR>/scripts/check-playbooks.py --root .`
+- 剧本与预算校验：`<STAGE_PLAYBOOK_DIR>/scripts/check-playbooks.py --root .`（校验锚点、Skill 与行数预算：`extends` ≤ 25 行、独立剧本 ≤ 45 行）
 - 双层验证与 TDD：静态快验跑 `<VERIFY_CMD>`；真实表面实证统一用 `.agents/skills/verify/SKILL.md`（涉 UI/CLI/服务交互且缺失时先用 `pstack/create-verification-skill` 生成并实跑 1 条路径）；外部可观察行为功能用 `mattpocock/tdd`、可复现缺陷用 `pstack/tdd` 红测先行（纯文档/配置/脚手架豁免）。
 - 留痕与交接：Spec `.audit/<slug>.spec.md`、Tickets `.audit/<slug>/tickets/*.md`、清单 `.audit/<slug>.todo.md`、决策轨迹 `.audit/<slug>.tsv` 与原型 `.audit/prototypes/` 均落被忽略的 `.audit/`（可用 `<STAGE_PLAYBOOK_DIR>/scripts/dashboard.py` 预览）；跨会话/跨模型交接用 `mattpocock/handoff` 写 `$TMPDIR` 指针（不落 `.audit/`）。
 

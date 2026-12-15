@@ -1,11 +1,11 @@
 ---
 name: stage-playbook
-description: 以固定版本的 pstack poteto-mode 为唯一主心智入口，叠加目标仓 .agents/playbooks/ 下的 5 份团队标准剧本（需求设计起手路由 shape.md + 4 份原生 extends 补丁）与确定性本地校验（scripts/check-playbooks.py、verify-local.sh、dashboard.py），规范需求定焦与 Spec/Tickets 上下文切割、功能开发、缺陷修复、代码重构与开 PR 交付（未获显式授权强制停在 local_ready）。
+description: 以固定版本的 pstack poteto-mode 为唯一主心智入口，叠加目标仓 .agents/playbooks/ 下的 6 份团队标准剧本（需求设计 shape.md + 4 份任务实施 extends 补丁 + 按需复盘进化 retro.md）与确定性本地校验（scripts/check-playbooks.py、verify-local.sh、dashboard.py），覆盖需求定焦、开发修复重构、开 PR 交付（未获显式授权停在 local_ready）与按需复盘固化闭环。
 ---
 
 # Stage Playbook 引导入口
 
-本 Skill 是面向多编码 Agent（Claude Code、Codex、Antigravity、Cursor、Pi 等）的薄引导壳：零硬编码定位本地 Stage Playbook 仓库，校验依赖与剧本锚点后，直接交由固定检出的 `poteto-mode` 主流程与目标仓 `.agents/playbooks/*.md` 5 份团队标准剧本驱动执行。
+本 Skill 是面向多编码 Agent（Claude Code、Codex、Antigravity、Cursor、Pi 等）的薄引导壳：零硬编码定位本地 Stage Playbook 仓库，校验依赖、剧本锚点与防膨胀行数预算后，直接交由固定检出的 `poteto-mode` 主流程与目标仓 `.agents/playbooks/*.md` 6 份团队标准剧本驱动执行。
 
 ## 1. 定位 Stage Playbook 仓库（零硬编码）
 
@@ -58,7 +58,7 @@ resolve_playbook_dir() {
 预检通过后按顺序读取并执行：
 
 1. **读取主入口**：阅读固定检出的 `"$PLAYBOOK_DIR/.workflow-skills/pstack-claude/plugins/pstack/skills/poteto-mode/SKILL.md"`，并按当前运行宿主读取对应平台映射（如 `references/agy-tools.md`、`references/codex-tools.md`、`references/pi-tools.md` 等）。
-2. **匹配剧本并叠加补丁**：需求、术语、测试接缝或范围尚未定型时，先按目标仓独立起手路由 `.agents/playbooks/shape.md` 静默摸底，二分起手（`pstack/in-your-own-words` 或 `mattpocock/grilling`），按雾拔刀（`pstack/reframe` / `pstack/sharpen` / `prototype` / `investigation`），最后收口为 `.audit/<slug>.spec.md`（大需求拆 `.audit/<slug>/tickets/01-*.md`）并切到干净上下文施工（也可随时手动点名单个 Skill）；需求已清晰或已有 Spec 时直接匹配上游剧本（`feature`、`bug-fix`、`refactoring`、`opening-a-pr` 等），同时读取目标仓 `.agents/playbooks/<name>.md`（以及本机可选的 `~/.agents/playbooks/`，个人补丁先于项目补丁生效）。
+2. **匹配剧本并叠加补丁**：形成「需求设计 → 任务实施 → 复盘进化」三段闭环——需求未定型时先走独立起手路由 `.agents/playbooks/shape.md`（静默摸底 → 二分起手 → 按雾拔刀 → 收口 `.audit/<slug>.spec.md` / `tickets/` 后切干净上下文）；需求清晰时直接匹配上游剧本（`feature`、`bug-fix`、`refactoring`、`opening-a-pr` 等）并叠加目标仓 `.agents/playbooks/<name>.md`（个人 `~/.agents/playbooks/` 优先于项目补丁）；出现重复纠错、文档变胖、热点变碎或环境摩擦时按需触发独立路由 `.agents/playbooks/retro.md`（不强绑日常小 PR，按症状路由 `pstack/correct`、`mattpocock/retro`、`no-prose` 三步减肥法、`mattpocock/improve-codebase-architecture` 或 `pstack/reflect`）。
 3. **按需加载补丁 Skill**：补丁中引用的领域清单位于固定上游：
    - `addyosmani/*` → `$PLAYBOOK_DIR/.workflow-skills/addyosmani-agent-skills/skills/<name>/SKILL.md`
    - `mattpocock/*` → `$PLAYBOOK_DIR/.workflow-skills/mattpocock-skills/skills/*/<name>/SKILL.md`

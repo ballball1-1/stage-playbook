@@ -221,3 +221,20 @@
   - 仓库根目录执行 `./scripts/verify-local.sh`：`ALL PASS (6/6)`（`check-playbooks` 通过 5 份标准剧本 + 21 项上游 Skill + `pstack/poteto-mode`；`test-playbook` 11/11 `OK` 含 `jsc` 内联 JS 语法与 `127.0.0.1` 只读 HTTP 实测；`privacy-scan` 24 个跟踪文件零匹配）。
   - `/tmp` 独立空目录执行 `<repo>/scripts/verify-local.sh`：`ALL PASS (6/6)`；离线模式 `./scripts/check-playbooks.py --offline --no-user-config` 返回退出码 `0`（`5 playbooks, offline syntax`）。
 - 验证边界说明：本轮验证在 macOS `/bin/sh`、Python 3.9.6 环境下完成仓内与 `/tmp` 空目录双路 6 步快验、11 组单元测试及离线校验；远端 `ubuntu-latest` Linux CI 随本分支 PR 触发核验。
+
+## 复盘审核段设计升级（1A / 2A / 3A：独立复盘路由 `retro.md`、内建 `no-prose` 减肥法与防膨胀预算门禁）
+
+- 在分支 `feat/retro-playbook-and-prose-budget`（基于 `main` `12d0916`）完成「需求设计 `shape.md` → 任务实施 4 份补丁 → 复盘进化 `retro.md`」三段闭环（零向后兼容、严守 `no-prose`、保持 3 套上游固定提交不变）：
+  - **1A & 2A（新增第 6 份团队标准剧本 [.agents/playbooks/retro.md](.agents/playbooks/retro.md) 与轻调 [.agents/playbooks/opening-a-pr.md](.agents/playbooks/opening-a-pr.md)）**：
+    - `retro.md`（独立路由剧本，`extends:` 留空，实际 25 行 / 预算 45 行）与前端 `shape.md` 首尾对称、按症状按需触发且绝不强绑日常小 PR：覆盖重复错例（`pstack/correct` 纠错倒金字塔并删旧文）、环境摩擦改进（`mattpocock/retro` 7 项摩擦排序）、文档膨胀（内建 `no-prose` 三步减肥法，免升 `pstack-claude` 固定提交零漂移）、热点代码深化（`mattpocock/improve-codebase-architecture` 产出 `$TMPDIR` 可视化 HTML 后切 `mattpocock/grilling` 或 `playbooks/refactoring.md`）与持久经验沉淀（`pstack/reflect`）。
+    - `opening-a-pr.md`（保持 9 行 / 预算 25 行，保留原句直引号锚点精确匹配）：在 `local_ready` 汇报要求中仅补充一句，仅当出现重复纠错或明显环境摩擦时顺手轻提可选跑 `.agents/playbooks/retro.md`。
+  - **3A（[scripts/check-playbooks.py](scripts/check-playbooks.py) 确定性防膨胀行数预算门禁）**：
+    - 在全量与 `--offline --no-user-config` 双模式下硬校验单份 `extends` 补丁剧本 ≤ 25 行、单份独立路由剧本 ≤ 45 行，超限时报错明确指出文件名、当前行数、预算上限与修复动作（上移确定性检查或删减冗余散文），并核验 6 份剧本与全部 25 项上游 Skill（新增 `pstack/correct`、`pstack/reflect`、`mattpocock/retro`、`mattpocock/improve-codebase-architecture`）真实存在，同时用户配置 `playbooks.retro` 自动受识别。
+  - **接入脚本、单元测试与精简文档同步**：
+    - 核实 [scripts/init-repo.sh](scripts/init-repo.sh) 通过通配自动复制全部 6 份 `.agents/playbooks/*.md`；扩充 [scripts/test-playbook.py](scripts/test-playbook.py) 至 12 组 `unittest`，新增 `retro.md` 正负向校验、`playbooks.retro` 用户配置、`init-repo.sh` 6 份剧本端到端分发以及 3A 行数预算边界单测（25/26 行与 45/46 行在全量与 `--offline` 模式下精确放行与硬拦截）。
+    - 同步精简更新 [skill-candidates.md](skill-candidates.md)（46 个固定提交链接全量校验零缺失）、[skills/stage-playbook/SKILL.md](skills/stage-playbook/SKILL.md)、[templates/AGENTS.snippet.md](templates/AGENTS.snippet.md)（保持 31 行零增长）、[AGENTS.md](AGENTS.md)（56 行，仅增 1 条 `retro.md` 索引项）、[docs/configurable-stage-runner-design.md](docs/configurable-stage-runner-design.md) 与 [README.md](README.md)。
+- **实测结果（macOS、Python 3.9.6、`/bin/sh`）**：
+  - 6 份团队标准剧本实际行数 vs 预算上限：`shape.md` 32/45、`retro.md` 25/45、`feature.md` 11/25、`bug-fix.md` 10/25、`refactoring.md` 10/25、`opening-a-pr.md` 9/25（全部充裕达标）。
+  - 仓库根目录执行 `./scripts/verify-local.sh`：`ALL PASS (6/6)`（`check-playbooks` 通过 6 份标准剧本 + 25 项上游 Skill + `pstack/poteto-mode`；`test-playbook` 12/12 `OK` 含 `jsc` 内联 JS 语法与 `127.0.0.1` 只读 HTTP 实测；`privacy-scan` 25 个跟踪文件零匹配）；离线模式 `./scripts/check-playbooks.py --offline --no-user-config` 返回退出码 `0`（`6 playbooks, offline syntax`）。
+  - `/tmp` 独立空目录执行 `<repo>/scripts/verify-local.sh`：`ALL PASS (6/6)`，且 `<repo>/scripts/check-playbooks.py --offline --no-user-config` 返回退出码 `0`（`6 playbooks, offline syntax`）。
+- 验证边界说明：本轮验证在 macOS `/bin/sh`、Python 3.9.6 环境下完成仓内与 `/tmp` 空目录双路 6 步快验、12 组单元测试及离线校验；远端 `ubuntu-latest` Linux CI 随本分支 PR 触发核验。

@@ -1,6 +1,6 @@
 # Stage Playbook Agent & Developer Guide
 
-本仓库的工程守则：以固定版本的 `poteto-mode` 为唯一主心智入口，叠加 `.agents/playbooks/` 下的 5 份团队标准剧本（1 份独立需求设计起手路由 `shape.md` + 4 份原生 `extends` 补丁），用一条一分钟内的确定性本地校验脚本建立信任；可逆操作全程自治提速，不可逆外部写入强制等待显式授权。
+本仓库的工程守则：以固定版本的 `poteto-mode` 为唯一主心智入口，叠加 `.agents/playbooks/` 下的 6 份团队标准剧本（需求设计 `shape.md` → 任务实施 4 份原生 `extends` 补丁 → 按需复盘进化 `retro.md`），用一条一分钟内的确定性本地校验脚本建立信任；可逆操作全程自治提速，不可逆外部写入强制等待显式授权。
 
 ## 单命令本地验证入口
 
@@ -14,19 +14,20 @@
 
 1. `sh-syntax`：`sh -n scripts/fetch-skills.sh`、`sh -n scripts/init-repo.sh`、`sh -n scripts/verify-local.sh` 与 `sh -n templates/verify-local.template.sh`
 2. `fetch-skills-check`：`./scripts/fetch-skills.sh --check`（核验 3 套固定上游 `pstack-claude`、`addyosmani-agent-skills`、`mattpocock-skills` 干净且处于固定 SHA）
-3. `check-playbooks`：`./scripts/check-playbooks.py --no-user-config`（校验 `.agents/playbooks/*.md` frontmatter、`extends` 锚点及引用的上游 `SKILL.md` 真实存在）
+3. `check-playbooks`：`./scripts/check-playbooks.py --no-user-config`（校验 `.agents/playbooks/*.md` frontmatter、`extends` 锚点、防膨胀行数预算门禁及引用的上游 `SKILL.md` 真实存在）
 4. `test-playbook`：`python3 -B scripts/test-playbook.py`（全套纯标准库单元测试：补丁校验、用户配置不变量、`init-repo.sh` 端到端、`dashboard.py` `.audit/` 解析与 HTTP 安全、防回退静态检查）
 5. `git-diff-check`：`git diff --check` 与 `git diff --cached --check`
 6. `privacy-scan`：扫描全部已跟踪与未忽略文件，阻止本机路径、本机 `.local` 主机标识、UUID、非占位邮箱与常见凭据进入提交
 
 ## 工作流与团队剧本约定
 
-- 主流程入口为固定检出的 `pstack/poteto-mode`，配合本仓 `.agents/playbooks/` 下的 5 份团队标准剧本（未定型需求先过 `shape.md` 起手路由并收口 `.audit/<slug>.spec.md` / `tickets/` 再切干净上下文施工，清晰任务直接叠加对应 `extends` 补丁）：
-  - `.agents/playbooks/shape.md`（独立需求设计起手路由，`extends:` 留空）
-  - `.agents/playbooks/feature.md`（`extends: feature`）
-  - `.agents/playbooks/bug-fix.md`（`extends: bug-fix`）
-  - `.agents/playbooks/refactoring.md`（`extends: refactoring`）
-  - `.agents/playbooks/opening-a-pr.md`（`extends: opening-a-pr`）
+- 主流程入口为固定检出的 `pstack/poteto-mode`，配合本仓 `.agents/playbooks/` 下的 6 份团队标准剧本构成「需求设计 → 任务实施 → 复盘进化」三段闭环（未定型需求先过 `shape.md` 收口 `.audit/<slug>.spec.md` / `tickets/` 再切干净上下文施工；清晰任务直接叠加对应 `extends` 补丁；出现重复纠错、文档变胖或环境摩擦时按需触发 `retro.md`，不强绑日常小 PR）：
+  - `.agents/playbooks/shape.md`（独立需求设计起手路由，`extends:` 留空，≤ 45 行）
+  - `.agents/playbooks/feature.md`（`extends: feature`，≤ 25 行）
+  - `.agents/playbooks/bug-fix.md`（`extends: bug-fix`，≤ 25 行）
+  - `.agents/playbooks/refactoring.md`（`extends: refactoring`，≤ 25 行）
+  - `.agents/playbooks/opening-a-pr.md`（`extends: opening-a-pr`，≤ 25 行）
+  - `.agents/playbooks/retro.md`（独立复盘审核与进化路由，`extends:` 留空，≤ 45 行）
 - 双层验证与交接：静态快验跑 `./scripts/verify-local.sh`；业务仓真实表面实证统一置于 `.agents/skills/verify/SKILL.md`（`pstack/create-verification-skill` 生成、`pstack/maintain-verification-skill` 维护）；跨会话交接由 `mattpocock/handoff` 写 `$TMPDIR` 指针，不落 `.audit/`。
 - 过程留痕（`<slug>.spec.md`、`<slug>/tickets/*.md`、`<slug>.todo.md`、`<slug>.tsv`）与一次性原型（`prototypes/`）统一落盘于 `.audit/`，可用只读看板 `./scripts/dashboard.py` 本地预览（含 `.agents/skills/verify/SKILL.md` 就绪态）或导出离线单文件 HTML。
 
