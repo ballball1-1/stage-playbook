@@ -34,10 +34,27 @@ run_step() {
 }
 
 check_sh_syntax() {
-    sh -n "$project/scripts/fetch-skills.sh" &&
-        sh -n "$project/scripts/init-repo.sh" &&
+    sh -n "$project/install.sh" &&
         sh -n "$project/scripts/verify-local.sh" &&
         sh -n "$project/templates/verify-local.template.sh"
+}
+
+check_py_syntax() {
+    python3 -B - "$project" <<'PY'
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+targets = [root / "bin" / "sp"]
+targets.extend(sorted((root / "lib").glob("*.py")))
+targets.extend(sorted((root / "tests").glob("*.py")))
+
+for path in targets:
+    source = path.read_text(encoding="utf-8")
+    compile(source, str(path), "exec")
+
+print(f"py-syntax: {len(targets)} files OK")
+PY
 }
 
 check_git_diff() {
@@ -128,9 +145,9 @@ PY
 total_start=$(now_ms)
 
 run_step "sh-syntax" check_sh_syntax
-run_step "fetch-skills-check" "$project/scripts/fetch-skills.sh" --check
-run_step "check-playbooks" "$project/scripts/check-playbooks.py" --no-user-config
-run_step "test-playbook" python3 -B "$project/scripts/test-playbook.py"
+run_step "py-syntax" check_py_syntax
+run_step "sp-validate" "$project/bin/sp" validate --root "$project" --no-user-config
+run_step "unit-tests" python3 -B -m unittest discover -s "$project/tests" -p "test_*.py" -v
 run_step "git-diff-check" check_git_diff
 run_step "privacy-scan" check_privacy_scan
 
