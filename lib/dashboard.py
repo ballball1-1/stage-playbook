@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Zero-dependency local .audit/ visual dashboard for Stage Playbook (Python 3 stdlib only)."""
+"""Zero-dependency local .audit/ visual dashboard for Stage Playbook (`sp board`)."""
 
 import argparse
 import csv
@@ -229,7 +228,12 @@ def has_active_blockers(blocked_by):
     if not lowered or lowered == "-":
         return False
     for prefix in NONE_BLOCKER_PREFIXES:
-        if lowered == prefix or lowered.startswith(prefix + " ") or lowered.startswith(prefix + "(") or lowered.startswith(prefix + "（"):
+        if (
+            lowered == prefix
+            or lowered.startswith(prefix + " ")
+            or lowered.startswith(prefix + "(")
+            or lowered.startswith(prefix + "（")
+        ):
             return False
     return True
 
@@ -490,6 +494,8 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
     sources = []
     grouped = []
     prototypes = []
+    home_str = str(Path.home())
+    home_real = os.path.realpath(home_str)
 
     for raw_dir in audit_dirs:
         audit_dir = Path(raw_dir)
@@ -507,7 +513,14 @@ def scan_audit_snapshot(audit_dirs, *, mode="live"):
                 "verify_skill": detect_verify_skill(audit_dir),
             }
         )
-        sensitive = [audit_dir, real_root, audit_dir.parent, audit_dir.resolve().parent]
+        sensitive = [
+            audit_dir,
+            real_root,
+            audit_dir.parent,
+            audit_dir.resolve().parent,
+            home_str,
+            home_real,
+        ]
         slug_map = {}
 
         try:
@@ -1019,7 +1032,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
           el(
             "span",
             { className: "source-meta" },
-            "未检测到 .agents/skills/verify/SKILL.md（涉 UI/CLI/服务交互时可用 pstack/create-verification-skill 生成）"
+            "未检测到 .agents/skills/verify/SKILL.md（涉 UI/CLI/服务交互时可用 /sp-verify 生成）"
           )
         );
       }
@@ -1189,7 +1202,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
     if (visible.length === 0) {
       const msg = allTasks.length === 0
-        ? "当前 .audit/ 目录暂无设计 Spec、Tickets、任务清单或决策日志（运行 poteto-mode 任务后将自动显示 <slug>.spec.md、<slug>/tickets/*.md、<slug>.todo.md 与 <slug>.tsv）。"
+        ? "当前 .audit/ 目录暂无设计 Spec、Tickets、任务清单或决策日志（运行 /sp 或 /sp-shape 任务后将自动显示 <slug>.spec.md、<slug>/tickets/*.md、<slug>.todo.md 与 <slug>.tsv）。"
         : "没有匹配当前筛选条件的任务。";
       list.appendChild(el("div", { className: "empty" }, msg));
       return;
@@ -1497,10 +1510,10 @@ def parse_host(raw_value):
 
 def build_arg_parser():
     parser = argparse.ArgumentParser(
-        prog="dashboard.py",
+        prog="sp board",
         description=(
             "Zero-dependency local .audit/ visual dashboard for Stage Playbook. "
-            "Scans poteto-mode <slug>.spec.md specs, <slug>/tickets/*.md vertical slices, "
+            "Scans <slug>.spec.md specs, <slug>/tickets/*.md vertical slices, "
             "<slug>.todo.md checklists, <slug>.tsv decision trails, .audit/prototypes/, "
             "and each repo's .agents/skills/verify/SKILL.md readiness."
         ),
@@ -1565,13 +1578,13 @@ def main(argv=None):
             out_path.write_text(html, encoding="utf-8")
         except OSError as exc:
             print(f"error: failed to write HTML snapshot: {exc}", file=sys.stderr)
-            sys.exit(1)
+            return 1
         print(
             f"Exported Stage Playbook .audit dashboard ({snapshot['counts']['total']} tasks, "
             f"{snapshot['counts']['prototypes_total']} prototypes) to {out_path}",
             flush=True,
         )
-        return
+        return 0
 
     store = AuditDashboardStore(audit_dirs)
     handler_cls = make_handler(store)
@@ -1579,7 +1592,7 @@ def main(argv=None):
         server = ThreadingHTTPServer((args.host, args.port), handler_cls)
     except OSError as exc:
         print(f"error: failed to bind {args.host}:{args.port}: {exc}", file=sys.stderr)
-        sys.exit(1)
+        return 1
 
     def _handle_signal(_signum, _frame):
         threading.Thread(target=server.shutdown, daemon=True).start()
@@ -1602,7 +1615,4 @@ def main(argv=None):
         pass
     finally:
         server.server_close()
-
-
-if __name__ == "__main__":
-    main()
+    return 0
